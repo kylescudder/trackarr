@@ -1,5 +1,4 @@
-import { test, expect } from '@playwright/test'
-import { formReady } from './fixtures'
+import { expect, formReady, test } from './fixtures'
 
 // The sign-in steps type the throwaway member's password, so keep them out of
 // traces. The final screenshot is taken after the form has gone.

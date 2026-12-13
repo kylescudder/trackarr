@@ -48,6 +48,8 @@ jobs:
         run: bun run build
       - name: Build the production image without publishing
         run: docker build --build-arg TRACKARR_REVISION="$GITHUB_SHA" -t trackarr:ci .
+      - name: Start the production image against the job's database
+        run: scripts/smoke-image.sh trackarr:ci postgres://postgres@127.0.0.1:5432/postgres "$GITHUB_SHA"
 
   e2e:
     name: E2E tests
@@ -62,6 +64,11 @@ jobs:
           bun-version: 1.4.4
       - name: Install dependencies
         run: HUSKY=0 bun install --frozen-lockfile
+      # Only Ubuntu's own archive is needed here and by Playwright's --with-deps.
+      # A third-party source on the runner image (Microsoft's, say) that
+      # answers 403 would otherwise fail apt-get update and this required job.
+      - name: Use only Ubuntu's package sources
+        run: sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources -print -delete
       - name: Install PostgreSQL tools for the disposable database harness
         run: |
           sudo apt-get update

@@ -1,5 +1,13 @@
-import { test, expect, type Browser, type TestInfo } from '@playwright/test'
-import { emailUsers, formReady, mail, origin, withDatabase } from './fixtures'
+import type { Browser, TestInfo } from '@playwright/test'
+import {
+  emailUsers,
+  expect,
+  formReady,
+  mail,
+  origin,
+  test,
+  withDatabase
+} from './fixtures'
 
 // Sign-in by emailed code and by emailed link, end to end: the real form,
 // Better Auth and the production server, with Brevo replaced by the fake in

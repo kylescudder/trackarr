@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 // Signed-out visitors to an unknown address go to sign-in (access.spec.ts);
 // a signed-in member is told there's nothing there and given the way back.

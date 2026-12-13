@@ -135,7 +135,6 @@ export function UserButton({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        aria-label={size === 'icon' ? localization.auth.account : undefined}
         className={
           size === 'icon'
             ? cn('rounded-full', className)
@@ -147,7 +146,13 @@ export function UserButton({
         }
       >
         {size === 'icon' ? (
-          <UserAvatar />
+          // Named by its content, "Account" then the avatar's initials or
+          // photo, so the initials a voice-control user sees are in its name
+          // (WCAG 2.5.3, Label in Name).
+          <>
+            <span className='sr-only'>{localization.auth.account}</span>
+            <UserAvatar />
+          </>
         ) : (
           <>
             {session || sessionPending || settingActiveSession ? (
