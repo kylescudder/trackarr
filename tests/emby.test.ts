@@ -8,8 +8,16 @@ import {
   poster
 } from '../server/emby'
 
-// A local stand-in for Emby, answering only what Trackarr asks for.
+// A local stand-in for Emby, answering only what Trackarr asks for, the way
+// Emby 4.10 does: the activity log names users by an internal number ("1"),
+// while /Users, /Sessions and user-scoped item routes use the user's GUID and
+// answer 500 for the number.
 const KEY = 'fixture-emby-key'
+const KYLE = '0a1b2c3d4e5f60718293a4b5c6d7e8f9'
+const users: Record<string, { Id: string; Name: string }> = {
+  '1': { Id: KYLE, Name: 'kyle' },
+  [KYLE]: { Id: KYLE, Name: 'kyle' }
+}
 const MINUTE = 60_000
 const NOW = Date.now()
 const at = (minutesAgo: number) =>
@@ -61,7 +69,12 @@ const server = Bun.serve({
         TotalRecordCount: log.length
       })
     }
-    if (path === '/Users') return Response.json([{ Id: 'u1', Name: 'kyle' }])
+    if (path === '/Users') return Response.json([users[KYLE]])
+    const user = path.match(/^\/Users\/(\w+)$/)
+    if (user)
+      return users[user[1]]
+        ? Response.json(users[user[1]])
+        : new Response(null, { status: 404 })
     if (path === '/Sessions') return Response.json(sessions)
     if (path === '/Items')
       return Response.json({
@@ -69,10 +82,11 @@ const server = Bun.serve({
           .split(',')
           .flatMap((id) => library[id] ?? [])
       })
-    const single = path.match(/^\/Users\/u1\/Items\/(\w+)$/)
+    const single = path.match(/^\/Users\/(\w+)\/Items\/(\w+)$/)
+    if (single && single[1] !== KYLE) return new Response(null, { status: 500 })
     if (single)
-      return extras[single[1]]
-        ? Response.json(extras[single[1]])
+      return extras[single[2]]
+        ? Response.json(extras[single[2]])
         : new Response(null, { status: 404 })
     const image = path.match(/^\/Items\/(\w+)\/Images\/Primary$/)
     if (image)
@@ -112,7 +126,7 @@ const entry = (
   Name: 'kyle is playing Roofman',
   Type,
   ItemId,
-  UserId: 'u1',
+  UserId: '1',
   Date: at(minutesAgo),
   Severity: 'Info'
 })
@@ -155,7 +169,7 @@ test('the log is read page by page, playback only, without repeats', async () =>
   })
   // The trailer was not in the library query, so it was asked for directly.
   expect(
-    requests.some((url) => url.pathname === '/emby/Users/u1/Items/11')
+    requests.some((url) => url.pathname === `/emby/Users/${KYLE}/Items/11`)
   ).toBe(true)
   expect(result.cut).toEqual({ extras: 1, other: 0 })
   expect(result.truncated).toBe(false)
@@ -174,10 +188,10 @@ test('library details are remembered between reads', async () => {
 
 test('what is playing leaves out trailers and reports progress', async () => {
   sessions = [
-    { Id: 'a', UserId: 'u1', UserName: 'kyle' },
+    { Id: 'a', UserId: KYLE, UserName: 'kyle' },
     {
       Id: 'b',
-      UserId: 'u1',
+      UserId: KYLE,
       UserName: 'kyle',
       DeviceName: 'Living Room',
       NowPlayingItem: { ...library['20'], RunTimeTicks: 58 * 600_000_000 },
@@ -185,7 +199,7 @@ test('what is playing leaves out trailers and reports progress', async () => {
     },
     {
       Id: 'c',
-      UserId: 'u1',
+      UserId: KYLE,
       UserName: 'kyle',
       NowPlayingItem: extras['11']
     }
@@ -193,7 +207,7 @@ test('what is playing leaves out trailers and reports progress', async () => {
   expect(await nowPlaying()).toEqual([
     {
       sessionId: 'b',
-      userId: 'u1',
+      userId: KYLE,
       userName: 'kyle',
       itemId: '20',
       kind: 'episode',
@@ -214,9 +228,51 @@ test('what is playing leaves out trailers and reports progress', async () => {
 test('a playing session marks its open watch as playing', async () => {
   log = [entry(1, 'playback.start', '10', 30)]
   sessions = [
-    { Id: 's', UserId: 'u1', UserName: 'kyle', NowPlayingItem: library['10'] }
+    { Id: 's', UserId: KYLE, UserName: 'kyle', NowPlayingItem: library['10'] }
   ]
   expect((await activity(7, NOW)).watches[0].state).toBe('playing')
+})
+
+test("the log's user numbers are matched to Emby's user IDs", async () => {
+  const episode = 'Slow Horses - S6, Ep6 - Judgement Day on Apple TV'
+  log = [
+    {
+      ...entry(1, 'playback.start', '43', 200),
+      Name: `kyle is playing ${episode}`
+    },
+    {
+      ...entry(2, 'playback.stop', '43', 140),
+      Name: `kyle has finished playing ${episode}`
+    },
+    entry(3, 'playback.start', '10', 30)
+  ]
+  sessions = [
+    { Id: 's', UserId: KYLE, UserName: 'kyle', NowPlayingItem: library['10'] }
+  ]
+  const { watches, people } = await activity(7, NOW)
+  expect(people).toEqual([{ id: KYLE, name: 'kyle' }])
+  // Matched to the session, so it is playing, not "no stop recorded".
+  expect(watches[0]).toMatchObject({
+    itemId: '10',
+    userId: KYLE,
+    state: 'playing'
+  })
+  // An item Emby has removed is asked for as the real user (404, not 500)
+  // and described from the log sentence.
+  expect(watches[1]).toMatchObject({
+    itemId: '43',
+    userId: KYLE,
+    removed: true,
+    series: 'Slow Horses'
+  })
+  expect(requests.map((url) => url.pathname)).toContain(
+    `/emby/Users/${KYLE}/Items/43`
+  )
+  // The number is looked up once, then remembered.
+  await activity(7, NOW)
+  expect(
+    requests.filter((url) => url.pathname === '/emby/Users/1')
+  ).toHaveLength(1)
 })
 
 test('Emby errors become readable messages without the key', async () => {

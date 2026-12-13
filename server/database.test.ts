@@ -71,6 +71,8 @@ let application: { fetch(request: Request): Promise<Response> }
 // A local stand-in for Emby; nothing real is contacted.
 let emby: ReturnType<typeof Bun.serve> | undefined
 const embyRequests: string[] = []
+// Kyle's Emby user ID; the activity log calls him '1'.
+const EMBY_KYLE = '0a1b2c3d4e5f60718293a4b5c6d7e8f9'
 const embyKey = 'fixture-emby-key'
 // Mutable stub state; everything else sees an empty log and no sessions.
 const stub = { entries: [] as object[], sessions: [] as object[] }
@@ -143,8 +145,11 @@ beforeAll(async () => {
           Items: stub.entries,
           TotalRecordCount: stub.entries.length
         })
+      // As Emby 4.10: the log uses the internal number, the rest the GUID.
       if (pathname === '/Users')
-        return Response.json([{ Id: 'u1', Name: 'kyle' }])
+        return Response.json([{ Id: EMBY_KYLE, Name: 'kyle' }])
+      if (pathname === '/Users/1')
+        return Response.json({ Id: EMBY_KYLE, Name: 'kyle' })
       if (pathname === '/Sessions') return Response.json(stub.sessions)
       if (pathname === '/Items')
         return Response.json({
@@ -348,7 +353,7 @@ test('the log pairs each play with its stop and leaves trailers out', async () =
     Name: `kyle is playing Roofman - Roofman (2025)`,
     Type,
     ItemId,
-    UserId: 'u1',
+    UserId: '1',
     Date: at(minutesAgo),
     Severity: 'Info'
   })
@@ -361,14 +366,14 @@ test('the log pairs each play with its stop and leaves trailers out', async () =
       Id: 2,
       Name: 'kyle has signed in',
       Type: 'AuthenticationSucceeded',
-      UserId: 'u1',
+      UserId: '1',
       Date: at(140)
     }
   ].reverse()
   stub.sessions = [
     {
       Id: 'session-1',
-      UserId: 'u1',
+      UserId: EMBY_KYLE,
       UserName: 'kyle',
       DeviceName: 'Living Room',
       NowPlayingItem: library['11'],
@@ -403,7 +408,7 @@ test('the log pairs each play with its stop and leaves trailers out', async () =
         state: 'stopped'
       }
     )
-    assert.deepEqual(body.people, [{ id: 'u1', name: 'kyle' }])
+    assert.deepEqual(body.people, [{ id: EMBY_KYLE, name: 'kyle' }])
     // A trailer playing now is not billed either.
     const live = await getNowPlaying(cookie)
     assert.equal(live.status, 200, await live.clone().text())
@@ -1315,10 +1320,16 @@ test("a failed send gives back only its own allowance, never a newer window's", 
   const first = await reserveEmailDelivery(db, 'member@example.com', 40)
   assert.ok(first)
   // The day's window ends while that email is still being sent, and another
-  // member's email starts the new day's count.
-  await owner`UPDATE auth_email_limit
+  // member's email starts the new day's count. The first email's window is
+  // moved back two days in the table and in its reservation alike, so the
+  // two windows differ by days, as they would in use, not by the
+  // milliseconds between the two calls (which can be none at all).
+  const [moved] = await owner`UPDATE auth_email_limit
     SET window_started_at = window_started_at - interval '2 days'
-    WHERE key = 'global:day'`
+    WHERE key = 'global:day'
+    RETURNING window_started_at`
+  first.find((window) => window.key === 'global:day')!.windowStartedAt =
+    moved.window_started_at
   assert.ok(await reserveEmailDelivery(db, 'second@example.com', 40))
   // The first email then fails. Its own address gets its allowance back, but
   // the new day still counts the second email.
