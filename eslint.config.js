@@ -71,6 +71,26 @@ export default tseslint.config(
     }
   },
   {
+    // Specs take `test` from e2e/fixtures.ts, whose auto fixture resets the
+    // fake Emby and Brevo around every test and checks each starts clean.
+    files: ['e2e/**/*.spec.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@playwright/test',
+              importNames: ['test'],
+              message:
+                "Import test from './fixtures', so the clean-start fixture runs."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     // Registry components intentionally co-export form hooks and style variants.
     files: ['src/components/auth/**/*.tsx', 'src/components/ui/**/*.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' }

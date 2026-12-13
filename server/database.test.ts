@@ -37,10 +37,20 @@ function client(user: string, database = name) {
   return sql
 }
 
+// postgres.js queries are lazy thenables: awaiting one runs it. Await it in a
+// try/catch and hand back what it threw, rather than passing the query to a
+// rejects-style matcher (expect(query).rejects hangs under Bun).
+async function rejection(operation: PromiseLike<unknown>) {
+  try {
+    await operation
+  } catch (error) {
+    return error as { code?: string; message?: string }
+  }
+  throw new assert.AssertionError({ message: 'Expected the query to fail' })
+}
+
 async function denied(operation: PromiseLike<unknown>) {
-  await assert.rejects(Promise.resolve(operation), (error: unknown) => {
-    return (error as { code?: string }).code === '42501'
-  })
+  assert.equal((await rejection(operation)).code, '42501')
 }
 
 function migrate() {
@@ -55,7 +65,10 @@ function migrate() {
   ).exited
 }
 
-type RouteHandler = (context: { request: Request }) => Promise<Response>
+type RouteHandler = (context: {
+  request: Request
+  params?: Record<string, string>
+}) => Promise<Response>
 // The real TanStack Start file-route handlers, without building the app.
 function serverHandlers(route: unknown) {
   return (
@@ -183,17 +196,24 @@ beforeAll(async () => {
       .Route,
     '/api/activity': (await import('../src/routes/api/activity')).Route,
     '/api/now-playing': (await import('../src/routes/api/now-playing')).Route,
-    '/api/health': (await import('../src/routes/api/health')).Route
+    '/api/health': (await import('../src/routes/api/health')).Route,
+    '/api/poster/$id': (await import('../src/routes/api/poster.$id')).Route
   }
   application = {
     async fetch(request) {
       const { pathname } = new URL(request.url)
+      const poster = pathname.match(/^\/api\/poster\/([^/]+)$/)
       const route = pathname.startsWith('/api/auth/')
         ? routes['/api/auth']
-        : routes[pathname]
+        : poster
+          ? routes['/api/poster/$id']
+          : routes[pathname]
       const handler = route ? serverHandlers(route)[request.method] : undefined
       if (!handler) return new Response('Not found', { status: 404 })
-      return handler({ request })
+      return handler({
+        request,
+        params: poster ? { id: decodeURIComponent(poster[1]) } : undefined
+      })
     }
   }
 })
@@ -319,6 +339,12 @@ test('Emby routes accept a verified member and refuse anyone else before contact
       error: 'Sign in to use Trackarr.'
     })
     assert.equal((await getNowPlaying(cookie)).status, 401)
+    const poster = await application.fetch(
+      new Request(authOrigin + '/api/poster/10', {
+        headers: { Cookie: cookie }
+      })
+    )
+    assert.equal(poster.status, 401)
   }
   assert.equal(embyRequests.length, before, 'Emby was contacted')
   const fixture = await authFixture()
@@ -456,15 +482,13 @@ test('application settings fail fast when a role connection limit refuses a conn
   try {
     await holder`SELECT 1`
     const started = performance.now()
-    await assert.rejects(
-      Promise.resolve(refused`SELECT 1`),
-      (error: unknown) => {
-        return (error as { code?: string }).code === '53300'
-      }
-    )
+    assert.equal((await rejection(refused`SELECT 1`)).code, '53300')
     const elapsed = performance.now() - started
+    // About 3 s with connect_timeout: 2. Without it postgres.js retries for
+    // its 30 s default, so 10 s still tells the two apart, with room for a
+    // busy machine (5 s failed 2 in 26 local runs under load).
     assert.ok(
-      elapsed < 5000,
+      elapsed < 10000,
       `Refused connection took ${Math.round(elapsed)} ms`
     )
   } finally {
@@ -1310,6 +1334,144 @@ test('passkeys enroll after verified sign-in and enforce RP, origin, verificatio
     200
   )
   assert.equal((await owner`SELECT id FROM auth_passkey`).length, 0)
+})
+
+test('a member removed from the allowlist cannot sign back in with their passkey', async () => {
+  const fixture = await authFixture()
+  const { cookie, user } = await signInFixture(fixture, 'second@example.com')
+  const authenticator = virtualAuthenticator(authOrigin)
+  const registration = await fixture.request(
+    '/passkey/generate-register-options',
+    undefined,
+    cookie
+  )
+  const registered = await fixture.request(
+    '/passkey/verify-registration',
+    {
+      response: authenticator.registration(
+        (await registration.json()).challenge
+      ),
+      name: 'Disposable authenticator'
+    },
+    mergeCookies(registration, cookie)
+  )
+  assert.equal(registered.status, 200, await registered.clone().text())
+  await fixture.request('/sign-out', {}, cookie)
+  const sessions = async () =>
+    (await owner`SELECT 1 FROM auth_session WHERE user_id = ${user.id}`).length
+  assert.equal(await sessions(), 0)
+
+  // The same database and secret, with the address taken off the allowlist.
+  const { createTrackarrAuth } = await import('../src/server/auth-factory')
+  const revoked = createTrackarrAuth(
+    fixture.db,
+    { ...fixture.settings, allowedEmails: ['member@example.com'] },
+    async () => {}
+  )
+  const call = (
+    auth: typeof revoked,
+    path: string,
+    body?: unknown,
+    cookie = ''
+  ) =>
+    auth.handler(
+      new Request(authOrigin + '/api/auth' + path, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: {
+          Origin: authOrigin,
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '203.0.113.241',
+          Cookie: cookie
+        },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      })
+    )
+  const challenge = await call(
+    revoked,
+    '/passkey/generate-authenticate-options'
+  )
+  const refused = await call(
+    revoked,
+    '/passkey/verify-authentication',
+    {
+      response: authenticator.assertion(
+        (await challenge.json()).challenge,
+        user.id
+      )
+    },
+    mergeCookies(challenge)
+  )
+  assert.equal(refused.status, 403, await refused.clone().text())
+  assert.equal(
+    (await refused.json()).message,
+    'This account does not have access.'
+  )
+  assert.equal(mergeCookies(refused).includes('session_token='), false)
+  assert.equal(await sessions(), 0)
+
+  // With the address still allowed, the same passkey signs in, so the
+  // refusal above is the allowlist and not a bad assertion.
+  const again = await fixture.request('/passkey/generate-authenticate-options')
+  const allowed = await fixture.request(
+    '/passkey/verify-authentication',
+    {
+      response: authenticator.assertion(
+        (await again.json()).challenge,
+        user.id,
+        {
+          counter: 2
+        }
+      )
+    },
+    mergeCookies(again)
+  )
+  assert.equal(allowed.status, 200, await allowed.clone().text())
+  assert.equal(await sessions(), 1)
+})
+
+test('a session cookie with a changed signature, or for a deleted session, opens nothing', async () => {
+  const fixture = await authFixture()
+  const { cookie, user } = await signInFixture(fixture)
+  const [name, value] = cookie
+    .split('; ')
+    .find((part) => part.split('=')[0].endsWith('session_token'))!
+    .split('=')
+  const [token, signature] = decodeURIComponent(value).split('.')
+  assert.ok(signature, 'the session cookie is signed')
+  // An early character: all of its bits are signature, unlike the last one
+  // before the '=' padding.
+  const flipped =
+    signature.slice(0, 2) +
+    (signature[2] === 'A' ? 'B' : 'A') +
+    signature.slice(3)
+  const profile = (cookie: string) =>
+    application.fetch(
+      new Request(authOrigin + '/api/profile', { headers: { Cookie: cookie } })
+    )
+  const poster = (cookie: string) =>
+    application.fetch(
+      new Request(authOrigin + '/api/poster/10', {
+        headers: { Cookie: cookie }
+      })
+    )
+  const contacted = embyRequests.length
+  for (const forged of [
+    `${name}=${encodeURIComponent(`${token}.${flipped}`)}`,
+    `${name}=${token}`
+  ]) {
+    assert.equal((await getActivity(forged)).status, 401, forged)
+    assert.equal((await getNowPlaying(forged)).status, 401, forged)
+    assert.equal((await poster(forged)).status, 401, forged)
+    assert.ok([401, 403].includes((await profile(forged)).status), forged)
+  }
+  assert.equal(embyRequests.length, contacted, 'Emby was contacted')
+
+  // The genuine cookie works until its session row is gone.
+  assert.equal((await getActivity(cookie)).status, 200)
+  await owner`DELETE FROM auth_session WHERE user_id = ${user.id}`
+  assert.equal((await getActivity(cookie)).status, 401)
+  assert.equal((await getNowPlaying(cookie)).status, 401)
+  assert.ok([401, 403].includes((await profile(cookie)).status))
 })
 
 test("a failed send gives back only its own allowance, never a newer window's", async () => {

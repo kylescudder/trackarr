@@ -1,4 +1,9 @@
-import { expect, type APIRequestContext, type Page } from '@playwright/test'
+import {
+  test as base,
+  expect,
+  type APIRequestContext,
+  type Page
+} from '@playwright/test'
 import postgres from 'postgres'
 
 // Ports are chosen by e2e/run.ts, so read them rather than assuming any.
@@ -16,16 +21,23 @@ const send = async (
   endpoint = control
 ) => expect(await request.post(endpoint, { data })).toBeOK()
 
+export type EmbyMode =
+  '' | 'idle' | 'empty' | 'removed' | 'long' | 'unauthorized' | 'failing'
+
+const embyState = async (request: APIRequestContext) =>
+  (await (await request.get(control)).json()) as {
+    mode: EmbyMode
+    requests: string[]
+  }
+
 export const emby = {
   // '' is the default log with a film playing; see e2e/serve.ts for the rest.
-  reset: (
-    request: APIRequestContext,
-    mode: '' | 'idle' | 'empty' | 'unauthorized' | 'failing' = ''
-  ) => send(request, { mode }),
+  reset: (request: APIRequestContext, mode: EmbyMode = '') =>
+    send(request, { mode }),
   // Every request Trackarr made since the last reset, path and query.
   requests: async (request: APIRequestContext) =>
-    ((await (await request.get(control)).json()) as { requests: string[] })
-      .requests
+    (await embyState(request)).requests,
+  mode: async (request: APIRequestContext) => (await embyState(request)).mode
 }
 
 // The throwaway e2e database that bun run test:e2e created.
@@ -65,8 +77,51 @@ export const mail = {
     ).messages,
   // While failing, Brevo refuses every email with a server error.
   fail: (request: APIRequestContext, fail: boolean) =>
-    send(request, { fail }, brevoControl)
+    send(request, { fail }, brevoControl),
+  failing: async (request: APIRequestContext) =>
+    (
+      (await (await request.get(brevoControl)).json()) as {
+        failing: boolean
+      }
+    ).failing
 }
+
+// Every spec imports `test` from here. The `auto` fixture runs for every test
+// in every file (a top-level test.beforeEach in a shared file would register
+// only for the first spec that imports it): it puts the fake Emby back on its
+// default log and Brevo back to sending, checks they really are, and does the
+// same afterwards, so no test depends on the order the specs run in.
+export const test = base.extend<{ cleanStart: void }>({
+  cleanStart: [
+    async ({ playwright }, run) => {
+      const request = await playwright.request.newContext()
+      const reset = async () => {
+        await emby.reset(request)
+        await mail.fail(request, false)
+      }
+      try {
+        await reset()
+        expect(
+          await emby.mode(request),
+          'fake Emby starts on its default log'
+        ).toBe('')
+        expect(
+          await emby.requests(request),
+          'fake Emby starts with no requests'
+        ).toEqual([])
+        expect(await mail.failing(request), 'fake Brevo starts sending').toBe(
+          false
+        )
+        await run()
+      } finally {
+        await reset()
+        await request.dispose()
+      }
+    },
+    { auto: true }
+  ]
+})
+export { expect }
 
 // The email sign-in addresses for this project (see e2e/run.ts).
 export function emailUsers(project: string) {
@@ -80,3 +135,15 @@ export function emailUsers(project: string) {
 // browser (WebKit in CI) shows this, so wait for the page to finish loading
 // its scripts and first requests before typing into a freshly loaded form.
 export const formReady = (page: Page) => page.waitForLoadState('networkidle')
+
+// The page fits the screen it is shown on: nothing pushes it wider than the
+// viewport, which on a phone would mean scrolling sideways to read it.
+export async function expectNoSidewaysScroll(page: Page, label: string) {
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth
+  }))
+  expect(scrollWidth, `${label} is wider than the screen`).toBeLessThanOrEqual(
+    clientWidth
+  )
+}

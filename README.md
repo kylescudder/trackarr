@@ -41,21 +41,32 @@ bun run build
 bun run test:e2e   # provisions its own throwaway Postgres and member
 ```
 
-`test` runs the unit and database tests in three Bun runs, then
-`tests/verify-results.ts` reads their results. It fails if any test failed or
-was skipped, if fewer than its `MINIMUM_TESTS` passed (raise it when adding
-tests), or if a test file sits where no runner looks: Bun runs `tests/` and
-the top level of `server/` and `client/`, and Playwright runs `e2e/`.
+`test` runs `scripts/bun-suite.ts`: the unit and database tests in three Bun
+runs (`tests/`, `server/` and `client/`), each writing a JUnit report. It
+fails if any test failed or was skipped, if a report is missing, if a file ran
+a different number of tests than the script declares for it (update the count
+when adding or removing tests), or if a test file sits where no suite looks.
 
 `test:e2e` starts a throwaway Postgres (or uses `E2E_DATABASE_URL`), seeds a
 verified member with a random password, then runs Playwright against the
 production build and a fake Emby, each on a free port. Sign-in emails go to a
 fake Brevo (`e2e/brevo.ts`, through `BREVO_API_URL`), so the tests sign in
 with emailed codes and links without mailing anyone. It never contacts a real
-Emby or Brevo. A full run (no Playwright arguments) then fails if any test
-failed, was skipped, needed a retry, or went missing
-(`e2e/verify-results.ts`; raise `MINIMUM_TESTS` when adding journeys). Lint
-refuses `.only`, `.skip`, `.todo` and `.fixme` in test files.
+Emby or Brevo. A full run (no Playwright arguments) then checks the results
+against `playwright test --list` (`e2e/verify-results.ts`): every declared test
+in every project must have run exactly once and passed, with no skips, retries
+or interruptions, and at least `MINIMUM_TESTS` (raise it when adding
+journeys). Lint refuses `.only`, `.skip`, `.todo`, `.fixme`, `skipIf` and
+`todoIf` in test files.
+
+Specs import `test` from `e2e/fixtures.ts` (lint enforces it). Its `auto`
+fixture puts the fake Emby back on its default log and Brevo back to sending
+before and after every test, and checks that each test starts clean. The
+browsers run in a fixed time zone where it is mid-afternoon
+(`playwright.config.ts`), so checks that depend on how much of today has
+passed always run. `e2e/a11y.spec.ts` runs axe's WCAG 2.1 A and AA rules on
+every page, and checks that nothing is wider than the screen, in every
+project.
 
 Playwright records every typed value and field in its reports, which CI
 uploads. `e2e/redact.ts` replaces the run's passwords and emailed codes and
@@ -67,7 +78,16 @@ The fake Emby (`e2e/serve.ts`) answers only the calls Trackarr makes, with
 the method, path and query Emby expects and the key in the `X-Emby-Token`
 header. Any other request fails the run, even if every test passed. Its log
 is modelled on a real evening: an episode, a few seconds of a film, a
-trailer before a film that is still playing, and a song.
+trailer before a film that is still playing, and a song. Tests can switch it
+to an idle, empty, long (several pages) or failing log, or one with a film
+that has left the library.
+
+CI's `check` job also builds the production image and starts it with
+`scripts/smoke-image.sh`: migrations run from the image, then the app must
+run as a non-root user, answer `/api/health` with the build's revision, keep
+signed-out visitors out, and pass Docker's `HEALTHCHECK`. Run it locally with
+an image and a disposable Postgres the containers can reach on the host
+network.
 
 Each journey runs in three projects: desktop and phone-sized Chromium, and
 `iphone`, which is WebKit (Safari's engine) with an iPhone 15's screen, touch

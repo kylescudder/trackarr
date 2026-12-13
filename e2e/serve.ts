@@ -14,13 +14,13 @@ const TICKS_PER_MINUTE = 600_000_000
 // As Emby 4.10 does: the activity log names each user by an internal number,
 // while /Users, /Sessions and user-scoped item routes use the user's GUID
 // (and answer 500 for the number). /Users/{number} resolves to the user.
-const KYLE = '0a1b2c3d4e5f60718293a4b5c6d7e8f9'
-const SAM = '5b6c7d8e9f0a41b2c3d4e5f60718293a'
+const ALEX = '0a1b2c3d4e5f60718293a4b5c6d7e8f9'
+const ROBIN = '5b6c7d8e9f0a41b2c3d4e5f60718293a'
 const users = [
-  { Id: KYLE, Name: 'kyle' },
-  { Id: SAM, Name: 'sam' }
+  { Id: ALEX, Name: 'alex' },
+  { Id: ROBIN, Name: 'robin' }
 ]
-const logNumbers: Record<string, string> = { '1': KYLE, '2': SAM }
+const logNumbers: Record<string, string> = { '1': ALEX, '2': ROBIN }
 // The library, as Emby's /Items answers for it.
 const library: Record<string, object> = {
   '10': {
@@ -74,6 +74,26 @@ const posterJpeg = await sharp({
 })
   .jpeg()
   .toBuffer()
+// A metadata provider's poster, full size, as Emby passes it through from
+// Items/RemoteSearch/Image. Trackarr resizes it.
+const providerJpeg = await sharp({
+  create: { width: 1000, height: 1500, channels: 3, background: '#2a4d6e' }
+})
+  .jpeg()
+  .toBuffer()
+// What Emby's metadata providers know, by name, for titles that have left
+// the library (Trackarr searches them as Emby's Identify dialog does).
+const PROVIDER_IMAGE = 'https://image.tmdb.example/t/p/original/departed.jpg'
+const providerResults: Record<string, object[]> = {
+  'Movie:The Departed Print': [
+    {
+      Name: 'The Departed Print',
+      ProductionYear: 2006,
+      ImageUrl: PROVIDER_IMAGE,
+      SearchProviderName: 'TheMovieDb'
+    }
+  ]
+}
 
 // The log, relative to when this fake started, newest first as Emby lists it.
 const started = Date.now()
@@ -101,48 +121,48 @@ const fullLog = [
     'playback.start',
     '21',
     '1',
-    'kyle is playing Slow Horses - S6, Ep5 - Hello Goodbye'
+    'alex is playing Slow Horses - S6, Ep5 - Hello Goodbye'
   ),
   entry(
     14408,
     'playback.stop',
     '21',
     '1',
-    'kyle has finished playing Slow Horses - S6, Ep5 - Hello Goodbye'
+    'alex has finished playing Slow Horses - S6, Ep5 - Hello Goodbye'
   ),
-  // Yesterday: sam watched a film.
-  entry(1620, 'AuthenticationSucceeded', undefined, '2', 'sam has signed in'),
+  // Yesterday: robin watched a film.
+  entry(1620, 'AuthenticationSucceeded', undefined, '2', 'robin has signed in'),
   entry(
     1600,
     'playback.start',
     '12',
     '2',
-    'sam is playing Natural Born Killers'
+    'robin is playing Natural Born Killers'
   ),
   entry(
     1480,
     'playback.stop',
     '12',
     '2',
-    'sam has finished playing Natural Born Killers'
+    'robin has finished playing Natural Born Killers'
   ),
   // A song: neither a film nor an episode.
-  entry(300, 'playback.start', '30', '2', 'sam is playing A Song'),
-  entry(297, 'playback.stop', '30', '2', 'sam has finished playing A Song'),
+  entry(300, 'playback.start', '30', '2', 'robin is playing A Song'),
+  entry(297, 'playback.stop', '30', '2', 'robin has finished playing A Song'),
   // A few seconds of a film while choosing: a short play.
   entry(
     181,
     'playback.start',
     '12',
     '1',
-    'kyle is playing Natural Born Killers'
+    'alex is playing Natural Born Killers'
   ),
   entry(
     180.5,
     'playback.stop',
     '12',
     '1',
-    'kyle has finished playing Natural Born Killers'
+    'alex has finished playing Natural Born Killers'
   ),
   // An episode, with a repeated start as players send.
   entry(
@@ -150,28 +170,28 @@ const fullLog = [
     'playback.start',
     '20',
     '1',
-    'kyle is playing Slow Horses - S6, Ep6 - Judgement'
+    'alex is playing Slow Horses - S6, Ep6 - Judgement'
   ),
   entry(
     179,
     'playback.start',
     '20',
     '1',
-    'kyle is playing Slow Horses - S6, Ep6 - Judgement'
+    'alex is playing Slow Horses - S6, Ep6 - Judgement'
   ),
   entry(
     117,
     'playback.stop',
     '20',
     '1',
-    'kyle has finished playing Slow Horses - S6, Ep6 - Judgement'
+    'alex has finished playing Slow Horses - S6, Ep6 - Judgement'
   ),
   entry(
     116,
     'SessionEnded',
     undefined,
     '1',
-    'kyle has disconnected from Living Room'
+    'alex has disconnected from Living Room'
   ),
   // The trailer before the film, then the film, which is still playing.
   entry(
@@ -179,36 +199,77 @@ const fullLog = [
     'playback.start',
     '11',
     '1',
-    'kyle is playing Roofman - Roofman (2025)-trailer'
+    'alex is playing Roofman - Roofman (2025)-trailer'
   ),
   entry(
     58,
     'playback.stop',
     '11',
     '1',
-    'kyle has finished playing Roofman - Roofman (2025)-trailer'
+    'alex has finished playing Roofman - Roofman (2025)-trailer'
   ),
   entry(
     57,
     'playback.start',
     '10',
     '1',
-    'kyle is playing Roofman - Roofman (2025)'
+    'alex is playing Roofman - Roofman (2025)'
   )
 ].reverse()
 const playingSession = {
   Id: 'session-1',
-  UserId: KYLE,
-  UserName: 'kyle',
+  UserId: ALEX,
+  UserName: 'alex',
   Client: 'Emby Theater',
   DeviceName: 'Living Room',
   NowPlayingItem: library['10'],
   PlayState: { PositionTicks: 50 * TICKS_PER_MINUTE, IsPaused: false }
 }
-const idleSession = { Id: 'session-2', UserId: SAM, UserName: 'sam' }
+const idleSession = { Id: 'session-2', UserId: ROBIN, UserName: 'robin' }
+
+// 'removed': robin also watched a film that has since left the library, so
+// Emby no longer knows its ID and Trackarr describes it from the log sentence.
+const removedLog = [
+  entry(
+    400,
+    'playback.start',
+    '40',
+    '2',
+    'robin is playing The Departed Print - The Departed Print (2006)'
+  ),
+  entry(
+    310,
+    'playback.stop',
+    '40',
+    '2',
+    'robin has finished playing The Departed Print - The Departed Print (2006)'
+  )
+].reverse()
+// 'long': a busy server, where sign-ins and other housekeeping push the
+// playback entries onto later pages of the log.
+const housekeeping = Array.from({ length: 700 }, (_, index) =>
+  entry(
+    20 + index / 100,
+    'AuthenticationSucceeded',
+    undefined,
+    '2',
+    'robin has signed in'
+  )
+)
+const logFor = (current: string) =>
+  current === 'empty'
+    ? []
+    : current === 'removed'
+      ? [...fullLog, ...removedLog].sort(
+          (a, b) => Date.parse(b.Date) - Date.parse(a.Date)
+        )
+      : current === 'long'
+        ? [...housekeeping, ...fullLog]
+        : fullLog
 
 // Modes: '' (the log above, Roofman playing), 'idle' (nothing playing),
-// 'empty' (nothing in the log), 'unauthorized' and 'failing'.
+// 'empty' (nothing in the log), 'removed', 'long' (see above),
+// 'unauthorized' and 'failing'.
 let mode = ''
 let requests: string[] = []
 
@@ -235,17 +296,21 @@ const mock = Bun.serve({
       requests = []
       return Response.json({ ok: true })
     }
-    if (pathname === '/control') return Response.json({ requests })
+    if (pathname === '/control') return Response.json({ mode, requests })
     if (searchParams.has('api_key'))
       return unexpected(request, 'API key in the URL', 400)
     if (request.headers.get('X-Emby-Token') !== KEY)
       return unexpected(request, 'missing or wrong API key', 401)
-    if (request.method !== 'GET')
-      return unexpected(request, 'expected GET', 405)
     if (!pathname.startsWith('/emby/'))
       return unexpected(request, 'outside the configured URL base', 404)
     const route = pathname.slice('/emby'.length)
-    requests.push(`${route}${url.search}`)
+    // Only the metadata search is a POST, as in Emby's API.
+    const search = route.match(/^\/Items\/RemoteSearch\/(Movie|Series)$/)
+    if (request.method !== (search ? 'POST' : 'GET'))
+      return unexpected(request, `expected ${search ? 'POST' : 'GET'}`, 405)
+    requests.push(
+      `${request.method === 'GET' ? '' : 'POST '}${route}${url.search}`
+    )
     if (mode === 'unauthorized') return new Response(null, { status: 401 })
     if (mode === 'failing') return new Response(null, { status: 500 })
 
@@ -259,10 +324,7 @@ const mock = Bun.serve({
           'expected StartIndex, Limit and MinDate',
           400
         )
-      const log =
-        mode === 'empty'
-          ? []
-          : fullLog.filter((item) => Date.parse(item.Date) >= since)
+      const log = logFor(mode).filter((item) => Date.parse(item.Date) >= since)
       return Response.json({
         Items: log.slice(start, start + limit),
         TotalRecordCount: log.length
@@ -275,9 +337,50 @@ const mock = Bun.serve({
       )
     if (route === '/Items') {
       const ids = searchParams.get('Ids')
-      if (!ids) return unexpected(request, 'expected Ids', 400)
+      if (ids)
+        return Response.json({
+          Items: ids.split(',').flatMap((id) => library[id] ?? [])
+        })
+      // A library search by name, for a title that may still be there.
+      const term = searchParams.get('SearchTerm')
+      const type = searchParams.get('IncludeItemTypes')
+      if (
+        !term ||
+        !['Movie', 'Series'].includes(type ?? '') ||
+        searchParams.get('Recursive') !== 'true'
+      )
+        return unexpected(
+          request,
+          'expected Ids, or a recursive SearchTerm and IncludeItemTypes',
+          400
+        )
       return Response.json({
-        Items: ids.split(',').flatMap((id) => library[id] ?? [])
+        Items: Object.values(library).filter(
+          (item) =>
+            (item as { Type: string }).Type === type &&
+            (item as { Name: string }).Name.toLowerCase().includes(
+              term.toLowerCase()
+            )
+        )
+      })
+    }
+    if (search) {
+      const body = (await request.json().catch(() => null)) as {
+        SearchInfo?: { Name?: string }
+      } | null
+      const name = body?.SearchInfo?.Name
+      if (!name || request.headers.get('Content-Type') !== 'application/json')
+        return unexpected(request, 'expected a JSON SearchInfo.Name', 400)
+      return Response.json(providerResults[`${search[1]}:${name}`] ?? [])
+    }
+    if (route === '/Items/RemoteSearch/Image') {
+      if (
+        searchParams.get('ImageUrl') !== PROVIDER_IMAGE ||
+        searchParams.get('ProviderName') !== 'TheMovieDb'
+      )
+        return unexpected(request, 'not an image a search returned', 400)
+      return new Response(providerJpeg, {
+        headers: { 'Content-Type': 'image/jpeg' }
       })
     }
     const user = route.match(/^\/Users\/(\w+)$/)

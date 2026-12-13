@@ -6,6 +6,17 @@ import { defineConfig, devices } from '@playwright/test'
 // localhost, not 127.0.0.1: WebAuthn refuses IP addresses as relying-party
 // IDs, and the passkey test needs one. The server still binds 127.0.0.1.
 const baseURL = `http://localhost:${process.env.E2E_PORT ?? 0}`
+// The timeline groups watches by the browser's local day, and some of what
+// it draws (an hour cut out between two of today's watches, the time since the
+// last watch) only appears once enough of today has passed. Run the browsers
+// in a fixed-offset zone where it is mid-afternoon when the run starts, so
+// those checks always run, whatever the time on the machine. Etc/GMT names
+// have no daylight saving, and their sign is the reverse of the offset.
+const offset = 14 - new Date().getUTCHours()
+const timezoneId =
+  offset === 0
+    ? 'Etc/GMT'
+    : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}`
 export default defineConfig({
   globalSetup: './e2e/setup.ts',
   testDir: './e2e',
@@ -13,6 +24,9 @@ export default defineConfig({
   workers: 1,
   // A committed test.only would silently drop the rest of the suite.
   forbidOnly: !!process.env.CI,
+  // No retries, and a test that only passes on a retry still fails the run.
+  retries: 0,
+  failOnFlakyTests: true,
   reporter: [
     // First, so the reports below are written without the run's secrets.
     ['./e2e/redact.ts'],
@@ -24,6 +38,7 @@ export default defineConfig({
   outputDir: 'state/e2e/test-results',
   use: {
     baseURL,
+    timezoneId,
     storageState: 'state/e2e/auth.json',
     screenshot: 'on',
     trace: 'retain-on-failure'

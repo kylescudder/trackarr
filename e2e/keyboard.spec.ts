@@ -1,5 +1,5 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
-import { emby } from './fixtures'
+import type { Locator, Page } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 // Desktop only (see playwright.config.ts): a phone has no hardware keyboard.
 const bars = (page: Page) =>
@@ -25,10 +25,6 @@ const ringed = (target: Locator) =>
     return style.boxShadow !== 'none' || style.outlineStyle !== 'none'
   })
 
-test.beforeEach(async ({ request }) => {
-  await emby.reset(request)
-})
-
 test('the timeline is filtered and extended from the keyboard alone', async ({
   page
 }) => {
@@ -36,17 +32,17 @@ test('the timeline is filtered and extended from the keyboard alone', async ({
   await expect(bars(page)).toHaveCount(3)
 
   // A pen in the key toggles with Space or Enter, and keeps focus.
-  const sam = page
+  const robin = page
     .getByRole('group', { name: 'Who' })
-    .getByRole('button', { name: 'sam' })
-  await tabTo(page, sam)
-  expect(await ringed(sam)).toBe(true)
+    .getByRole('button', { name: 'robin' })
+  await tabTo(page, robin)
+  expect(await ringed(robin)).toBe(true)
   await page.keyboard.press('Space')
-  await expect(sam).toHaveAttribute('aria-pressed', 'true')
+  await expect(robin).toHaveAttribute('aria-pressed', 'true')
   await expect(bars(page)).toHaveCount(1)
-  await expect(sam).toBeFocused()
+  await expect(robin).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(sam).toHaveAttribute('aria-pressed', 'false')
+  await expect(robin).toHaveAttribute('aria-pressed', 'false')
   await expect(bars(page)).toHaveCount(3)
 
   const episodes = page.getByRole('button', { name: 'Episodes' })
