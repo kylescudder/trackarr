@@ -1,3 +1,4 @@
+import sharp from 'sharp'
 import { z } from 'zod'
 import {
   buildWatches,
@@ -15,7 +16,7 @@ export { ApiError }
 async function emby(
   path: string,
   params: Record<string, string> = {},
-  { missingOk = false } = {}
+  { missingOk = false, body }: { missingOk?: boolean; body?: object } = {}
 ): Promise<unknown> {
   const { EMBY_URL, EMBY_API_KEY } = readEmbyEnv()
   const url = new URL(`${EMBY_URL}/${path}`)
@@ -25,7 +26,12 @@ async function emby(
   try {
     response = await fetch(url, {
       // A header rather than ?api_key=, so the key stays out of Emby's logs.
-      headers: { 'X-Emby-Token': EMBY_API_KEY, Accept: 'application/json' },
+      headers: {
+        'X-Emby-Token': EMBY_API_KEY,
+        Accept: 'application/json',
+        ...(body && { 'Content-Type': 'application/json' })
+      },
+      ...(body && { method: 'POST', body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(15000),
       redirect: 'error'
     })
@@ -173,6 +179,7 @@ function remember(itemId: string, info: ItemInfo | null, now: number) {
 
 export function clearCaches() {
   itemCache.clear()
+  lookupCache.clear()
   usersCache = undefined
   logUserIds.clear()
 }
@@ -345,16 +352,20 @@ export async function nowPlaying(): Promise<NowPlaying[]> {
 // Emby and Jellyfin item IDs: numbers, or 32 hex digits with optional dashes.
 export const isItemId = (value: string) => /^[A-Za-z0-9-]{1,64}$/.test(value)
 
+// A title Emby no longer has is named in its poster ID ("series:Slow Horses",
+// "film:Cosmopolis"), and its poster is found by that name when it is drawn.
+const LOOKUP_ID = /^(series|film):([^\n\r]{1,200})$/
+
+export const isPosterId = (value: string) =>
+  isItemId(value) || LOOKUP_ID.test(value)
+
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
-// Posters are fetched server-side so the API key never reaches the browser.
-export async function poster(itemId: string, width: 250 | 500) {
+async function embyImage(path: string, params: Record<string, string>) {
   const { EMBY_URL, EMBY_API_KEY } = readEmbyEnv()
-  const url = new URL(
-    `${EMBY_URL}/Items/${encodeURIComponent(itemId)}/Images/Primary`
-  )
-  url.searchParams.set('maxWidth', String(width))
-  url.searchParams.set('quality', '90')
+  const url = new URL(`${EMBY_URL}/${path}`)
+  for (const [key, value] of Object.entries(params))
+    url.searchParams.set(key, value)
   let response: Response
   try {
     response = await fetch(url, {
@@ -370,7 +381,11 @@ export async function poster(itemId: string, width: 250 | 500) {
   const type = response.headers.get('content-type')?.split(';')[0].trim() ?? ''
   if (!response.ok || !IMAGE_TYPES.has(type))
     throw new ApiError('Emby could not supply this poster.')
-  return new Response(response.body, {
+  return { response, type }
+}
+
+const imageResponse = (body: BodyInit | null, type: string) =>
+  new Response(body, {
     headers: {
       'Content-Type': type,
       // Posters rarely change; keep them in this browser for a day.
@@ -379,6 +394,132 @@ export async function poster(itemId: string, width: 250 | 500) {
       'Cross-Origin-Resource-Policy': 'same-origin'
     }
   })
+
+const remoteResultSchema = z.object({
+  Name: z.string().nullish(),
+  OriginalTitle: z.string().nullish(),
+  ImageUrl: z.string().nullish(),
+  SearchProviderName: z.string().nullish()
+})
+
+// Names compared loosely: case, accents and punctuation aside.
+const comparable = (name: string) =>
+  name
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+
+type PosterSource = { itemId: string } | { url: string; provider: string }
+
+// Where a removed title's poster is: the same title still in the library
+// (a series with episodes left), or else Emby's metadata providers, searched
+// by name as Emby's Identify dialog does. Only exact name matches count, so
+// a missing poster is never swapped for another title's.
+async function findPoster(kind: 'series' | 'film', name: string) {
+  const type = kind === 'series' ? 'Series' : 'Movie'
+  const wanted = comparable(name)
+  const local = z.object({ Items: z.array(itemSchema) }).safeParse(
+    await emby('Items', {
+      Recursive: 'true',
+      IncludeItemTypes: type,
+      SearchTerm: name,
+      Limit: '20'
+    })
+  )
+  if (!local.success) throw unexpected('library data')
+  const own = local.data.Items.find(
+    (item) => item.ImageTags?.Primary && comparable(item.Name ?? '') === wanted
+  )
+  if (own) return { itemId: own.Id }
+  const remote = z
+    .array(remoteResultSchema)
+    .safeParse(
+      await emby(
+        `Items/RemoteSearch/${type}`,
+        {},
+        { body: { SearchInfo: { Name: name } } }
+      )
+    )
+  if (!remote.success) throw unexpected('search results')
+  const match = remote.data.find(
+    (result) =>
+      result.ImageUrl &&
+      result.SearchProviderName &&
+      // TheTVDB's stand-in for a title without artwork.
+      !result.ImageUrl.includes('/images/missing/') &&
+      [result.Name, result.OriginalTitle].some(
+        (title) => title && comparable(title) === wanted
+      )
+  )
+  return match
+    ? { url: match.ImageUrl!, provider: match.SearchProviderName! }
+    : null
+}
+
+// What was found is kept for a day; titles with no poster are asked again
+// sooner, in case the providers gain one. Failures are not remembered.
+const FOUND_TTL_MS = 24 * 60 * 60 * 1000
+const NOT_FOUND_TTL_MS = 60 * 60 * 1000
+const LOOKUP_CACHE_LIMIT = 1000
+const lookupCache = new Map<
+  string,
+  { source: PosterSource | null; at: number }
+>()
+
+async function lookUp(kind: 'series' | 'film', name: string) {
+  const key = `${kind}:${comparable(name)}`
+  const cached = lookupCache.get(key)
+  const now = Date.now()
+  if (
+    cached &&
+    now - cached.at < (cached.source ? FOUND_TTL_MS : NOT_FOUND_TTL_MS)
+  )
+    return cached.source
+  const source = await findPoster(kind, name)
+  lookupCache.delete(key)
+  lookupCache.set(key, { source, at: now })
+  while (lookupCache.size > LOOKUP_CACHE_LIMIT)
+    lookupCache.delete(lookupCache.keys().next().value!)
+  return source
+}
+
+// Posters are fetched server-side so the API key never reaches the browser.
+export async function poster(posterId: string, width: 250 | 500) {
+  const lookup = posterId.match(LOOKUP_ID)
+  const source: PosterSource | null = lookup
+    ? await lookUp(lookup[1] as 'series' | 'film', lookup[2])
+    : { itemId: posterId }
+  if (!source) throw new ApiError('No poster for this title.', 404)
+  if ('itemId' in source) {
+    const { response, type } = await embyImage(
+      `Items/${encodeURIComponent(source.itemId)}/Images/Primary`,
+      { maxWidth: String(width), quality: '90' }
+    )
+    return imageResponse(response.body, type)
+  }
+  // Emby fetches the provider's image, full size, so it is resized here.
+  const { response } = await embyImage('Items/RemoteSearch/Image', {
+    ImageUrl: source.url,
+    ProviderName: source.provider
+  })
+  let resized: Uint8Array<ArrayBuffer>
+  try {
+    resized = new Uint8Array(
+      await sharp(await response.arrayBuffer(), {
+        limitInputPixels: 40_000_000
+      })
+        .rotate()
+        .resize({ width, withoutEnlargement: true })
+        .jpeg({ quality: 85 })
+        .toBuffer()
+    )
+  } catch {
+    throw new ApiError('Emby could not supply this poster.')
+  }
+  return imageResponse(resized, 'image/jpeg')
 }
 
 export async function respond(action: () => Promise<unknown>) {

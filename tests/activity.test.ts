@@ -167,6 +167,56 @@ test('coming back to something much later is a separate watch', () => {
   expect(watches[0].startedAt).toBe(new Date(at('19:00')).toISOString())
 })
 
+test('each device is paired on its own, and a second screen folds into the watch', () => {
+  // Emby's log for a film started on the TV, glanced at on a laptop.
+  const on = (device: string, event: LogEntry['event'], time: string) =>
+    play(
+      event,
+      time,
+      'film',
+      'u1',
+      `kyle ${event === 'start' ? 'is playing' : 'has finished playing'} Roofman on ${device}`
+    )
+  const tv = (from: string, to: string) =>
+    build([
+      on('Apple TV', 'start', '18:46'),
+      on('Apple TV', 'stop', '18:46'),
+      on('Chromium macOS', 'start', from),
+      on('Apple TV', 'start', '18:48'),
+      on('Chromium macOS', 'stop', to),
+      on('Apple TV', 'stop', '20:47')
+    ]).watches.map((w) => [w.startedAt, w.stoppedAt, w.minutes])
+  const iso = (time: string) => new Date(at(time)).toISOString()
+  // One watch, as long as the TV played, however long the glance.
+  expect(tv('18:47', '18:49')).toEqual([[iso('18:46'), iso('20:47'), 121]])
+  expect(tv('19:00', '19:30')).toEqual([[iso('18:46'), iso('20:47'), 121]])
+  // Watching on through the laptop after the TV stopped is its own watch.
+  expect(tv('20:00', '21:30')).toHaveLength(2)
+})
+
+test('a watch with a missed stop never swallows a later watch', () => {
+  // The TV never logged its stop; days later the laptop played it through.
+  const entries = [
+    play('start', '09:00', 'film', 'u1', 'kyle is playing Roofman on Apple TV'),
+    play('start', '18:00', 'film', 'u1', 'kyle is playing Roofman on Laptop'),
+    play(
+      'stop',
+      '20:00',
+      'film',
+      'u1',
+      'kyle has finished playing Roofman on Laptop'
+    )
+  ]
+  const listed = (playing?: Set<string>) =>
+    build(entries, playing).watches.map((w) => [w.state, w.minutes])
+  expect(listed()).toEqual([
+    ['stopped', 120],
+    ['open', null]
+  ])
+  // Unless Emby is playing it now, when the laptop was the second screen.
+  expect(listed(new Set(['u1:film']))).toEqual([['playing', null]])
+})
+
 test('two people watching the same thing are two watches', () => {
   const { watches, people } = build([
     play('start', '12:00', 'film', 'u1'),
@@ -183,6 +233,18 @@ test('an unstopped play is playing only if Emby is playing it now', () => {
   expect(build(entries).watches[0].state).toBe('open')
   expect(build(entries, new Set(['u1:ep'])).watches[0].state).toBe('playing')
   expect(build(entries, new Set(['u2:ep'])).watches[0].state).toBe('open')
+})
+
+test('stops repeated long after a watch never become a watch of their own', () => {
+  // As Emby logged an episode on an iPhone: one start, then three stops.
+  const { watches } = build([
+    play('start', '09:32', 'ep'),
+    play('stop', '09:42', 'ep'),
+    play('stop', '09:56', 'ep'),
+    play('stop', '10:02', 'ep')
+  ])
+  expect(watches).toHaveLength(1)
+  expect(watches[0]).toMatchObject({ minutes: 10, state: 'stopped' })
 })
 
 test('a stop whose start is older than the log still lists the watch', () => {
@@ -265,6 +327,42 @@ test('items Emby no longer has are described from the log sentence', () => {
     ['film', 'Silver Linings Playbook', null, 'kyle']
   ])
   expect(watches.every((w) => w.removed)).toBe(true)
+})
+
+test('removed items drop the device and name the poster to look up', () => {
+  expect(
+    describeRemoved(
+      'x',
+      'kyle is playing Slow Horses - S6, Ep3 - Resurrection on Apple TV'
+    )
+  ).toMatchObject({
+    kind: 'episode',
+    series: 'Slow Horses',
+    title: 'Resurrection',
+    posterId: 'series:Slow Horses'
+  })
+  expect(
+    describeRemoved(
+      'x',
+      'kyle has finished playing Murder on the Orient Express on Chromium macOS'
+    )
+  ).toMatchObject({
+    kind: 'film',
+    title: 'Murder on the Orient Express',
+    posterId: 'film:Murder on the Orient Express'
+  })
+  // A film's own dash is kept; "Film - Film (2012)" is the film and its file.
+  expect(
+    describeRemoved(
+      'x',
+      'kyle is playing Mission: Impossible - Fallout on iPhone'
+    ).title
+  ).toBe('Mission: Impossible - Fallout')
+  expect(
+    describeRemoved('x', 'kyle is playing Trainspotting - Trainspotting (1996)')
+      .title
+  ).toBe('Trainspotting')
+  expect(describeRemoved('x', 'kyle is playing ').posterId).toBeNull()
 })
 
 test('removed items are matched as extras by their usual suffixes', () => {

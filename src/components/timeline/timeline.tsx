@@ -238,6 +238,11 @@ function length(bar: Bar, now: number) {
   return `${duration(watch.minutes)}, ${clock(watch.startedAt!)} to ${clock(watch.stoppedAt!)}`
 }
 
+// A full-size poster in a bar: 56 by 84 px. Smaller than the least, in the
+// shortest bars, a poster is too small to make out and is left out.
+const POSTER_PX = 84
+const LEAST_POSTER_PX = 32
+
 function BarView({
   bar,
   lanes,
@@ -260,6 +265,8 @@ function BarView({
       : subtitle(watch)
   const meta = `${watch.userName}, ${length(bar, now)}${watch.removed ? '. No longer in Emby' : ''}`
   const compact = bar.height < 60
+  // The bar's height less its padding, capped at a full-size poster.
+  const posterHeight = Math.min(POSTER_PX, bar.height - 16)
   // A faded end means Emby didn't record that end of the watch.
   const fade = bar.openEnd
     ? 'linear-gradient(to bottom, transparent, black 16px)'
@@ -280,7 +287,7 @@ function BarView({
       }
     >
       <article
-        className='flex h-full gap-3 overflow-hidden rounded-r-md border-l-4 border-(--pen) bg-[color-mix(in_oklab,var(--pen)_14%,var(--paper))] py-1.5 pr-2 pl-2.5'
+        className='@container flex h-full gap-3 overflow-hidden rounded-r-md border-l-4 border-(--pen) bg-[color-mix(in_oklab,var(--pen)_14%,var(--paper))] py-1.5 pr-2 pl-2.5'
         style={{ maskImage: fade, WebkitMaskImage: fade }}
       >
         <div className='min-w-0 flex-1'>
@@ -306,13 +313,20 @@ function BarView({
             </>
           )}
         </div>
-        {bar.height >= 84 && lanes === 1 && (
-          <Poster
-            posterId={watch.posterId}
-            title={heading}
-            size={250}
-            className='w-12 self-start rounded-[3px] sm:w-14'
-          />
+        {/* The poster is as tall as the bar allows, up to its full size, and
+            is left out of a lane too narrow for it and the text. */}
+        {posterHeight >= LEAST_POSTER_PX && (
+          <div
+            className='hidden shrink-0 self-start @[15rem]:block'
+            style={{ width: (posterHeight * 2) / 3 }}
+          >
+            <Poster
+              posterId={watch.posterId}
+              title={heading}
+              size={250}
+              className='w-full rounded-[3px]'
+            />
+          </div>
         )}
       </article>
     </li>

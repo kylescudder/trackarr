@@ -1,9 +1,11 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test'
+import sharp from 'sharp'
 import {
   activity,
   ApiError,
   clearCaches,
   isItemId,
+  isPosterId,
   nowPlaying,
   poster
 } from '../server/emby'
@@ -28,6 +30,7 @@ let sessions: object[] = []
 let status = 200
 let imageType = 'image/jpeg'
 let requests: URL[] = []
+let searches: { type: string; body: unknown }[] = []
 const library: Record<string, object> = {
   '10': {
     Id: '10',
@@ -46,6 +49,43 @@ const library: Record<string, object> = {
     IndexNumber: 6
   }
 }
+// Series and films, as a library search by name finds them.
+const titles = [
+  { Id: '2', Name: 'Slow Horses', Type: 'Series', ImageTags: { Primary: 's' } },
+  { Id: '3', Name: 'Tires II', Type: 'Series', ImageTags: { Primary: 't' } }
+]
+// What Emby's metadata providers know, as its Identify dialog shows them.
+const TVDB = 'https://artworks.thetvdb.com/banners/v4/series/446718/p.jpg'
+const providers: Record<string, object[]> = {
+  Series: [
+    { Name: 'Tires', ImageUrl: TVDB, SearchProviderName: 'TheTVDB' },
+    {
+      Name: 'Fires',
+      ImageUrl: 'https://artworks.thetvdb.com/fires.jpg',
+      SearchProviderName: 'TheTVDB'
+    },
+    {
+      Name: 'Bare',
+      ImageUrl:
+        'https://artworks.thetvdb.com/banners/images/missing/series.jpg',
+      SearchProviderName: 'TheTVDB'
+    }
+  ],
+  Movie: [
+    {
+      Name: 'Cosmópolis!',
+      ImageUrl: 'https://image.tmdb.org/t/p/original/c.jpg',
+      SearchProviderName: 'TheMovieDb'
+    }
+  ]
+}
+// A provider's full-size poster, as Emby relays it.
+const original = await sharp({
+  create: { width: 680, height: 1000, channels: 3, background: '#335' }
+})
+  .png()
+  .toBuffer()
+
 // Not returned by a library query, only when asked for directly.
 const extras: Record<string, object> = {
   '11': { Id: '11', Name: 'Roofman', Type: 'Trailer' }
@@ -54,7 +94,7 @@ const extras: Record<string, object> = {
 const server = Bun.serve({
   hostname: '127.0.0.1',
   port: 0,
-  fetch(request) {
+  async fetch(request) {
     const url = new URL(request.url)
     requests.push(url)
     if (request.headers.get('X-Emby-Token') !== KEY)
@@ -76,6 +116,27 @@ const server = Bun.serve({
         ? Response.json(users[user[1]])
         : new Response(null, { status: 404 })
     if (path === '/Sessions') return Response.json(sessions)
+    const search = path.match(/^\/Items\/RemoteSearch\/(Series|Movie)$/)
+    if (search && request.method === 'POST') {
+      const body = await request.json()
+      searches.push({ type: search[1], body })
+      return Response.json(providers[search[1]])
+    }
+    if (path === '/Items/RemoteSearch/Image')
+      return url.searchParams.get('ProviderName') &&
+        url.searchParams.get('ImageUrl')?.startsWith('https://')
+        ? new Response(original, { headers: { 'Content-Type': 'image/png' } })
+        : new Response(null, { status: 400 })
+    if (path === '/Items' && url.searchParams.has('SearchTerm'))
+      return Response.json({
+        Items: titles.filter(
+          (title) =>
+            url.searchParams.get('IncludeItemTypes') === title.Type &&
+            title.Name.toLowerCase().includes(
+              url.searchParams.get('SearchTerm')!.toLowerCase()
+            )
+        )
+      })
     if (path === '/Items')
       return Response.json({
         Items: (url.searchParams.get('Ids') ?? '')
@@ -90,7 +151,7 @@ const server = Bun.serve({
         : new Response(null, { status: 404 })
     const image = path.match(/^\/Items\/(\w+)\/Images\/Primary$/)
     if (image)
-      return image[1] === '10'
+      return ['10', '2'].includes(image[1])
         ? new Response(new Uint8Array([1, 2, 3]), {
             headers: { 'Content-Type': imageType }
           })
@@ -107,6 +168,7 @@ beforeEach(() => {
   status = 200
   imageType = 'image/jpeg'
   requests = []
+  searches = []
   clearCaches()
 })
 
@@ -263,7 +325,9 @@ test("the log's user numbers are matched to Emby's user IDs", async () => {
     itemId: '43',
     userId: KYLE,
     removed: true,
-    series: 'Slow Horses'
+    series: 'Slow Horses',
+    title: 'Judgement Day',
+    posterId: 'series:Slow Horses'
   })
   expect(requests.map((url) => url.pathname)).toContain(
     `/emby/Users/${KYLE}/Items/43`
@@ -314,6 +378,65 @@ test('posters pass through only as images', async () => {
   expect(
     ((await poster('99', 500).catch((error) => error)) as ApiError).status
   ).toBe(404)
+})
+
+test("a removed episode's series poster comes from the library when it is there", async () => {
+  const response = await poster('series:Slow Horses', 250)
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(
+    new Uint8Array([1, 2, 3])
+  )
+  expect(requests.at(-1)!.pathname).toBe('/emby/Items/2/Images/Primary')
+  // Found in the library, so the providers are not asked.
+  expect(searches).toEqual([])
+})
+
+test("otherwise its poster is found by name with Emby's Identify search", async () => {
+  // "Tires II" is in the library, but only an exact name counts.
+  const response = await poster('series:Tires', 250)
+  expect(searches).toEqual([
+    { type: 'Series', body: { SearchInfo: { Name: 'Tires' } } }
+  ])
+  const relayed = requests.at(-1)!
+  expect(relayed.pathname).toBe('/emby/Items/RemoteSearch/Image')
+  expect(relayed.searchParams.get('ImageUrl')).toBe(TVDB)
+  expect(relayed.searchParams.get('ProviderName')).toBe('TheTVDB')
+  // Resized from the provider's full-size image.
+  expect(response.headers.get('Content-Type')).toBe('image/jpeg')
+  expect(response.headers.get('Cache-Control')).toBe('private, max-age=86400')
+  const { width, format } = await sharp(
+    new Uint8Array(await response.arrayBuffer())
+  ).metadata()
+  expect([width, format]).toEqual([250, 'jpeg'])
+  // What was found is remembered: the next poster skips the search.
+  await poster('series:Tires', 500)
+  expect(searches).toHaveLength(1)
+  // Films are searched as films, matched despite accents and punctuation.
+  await poster('film:Cosmopolis', 250)
+  expect(searches.at(-1)!.type).toBe('Movie')
+})
+
+test('a title the providers have no artwork or no exact match for has no poster', async () => {
+  for (const id of ['series:Bare', 'series:Tire', 'film:Unknown'])
+    expect(
+      ((await poster(id, 250).catch((error) => error)) as ApiError).status
+    ).toBe(404)
+  // Not found is remembered too.
+  const asked = searches.length
+  await poster('series:Bare', 250).catch(() => {})
+  expect(searches).toHaveLength(asked)
+})
+
+test('only plain item IDs, or a kind and a name, are accepted as posters', () => {
+  expect(isPosterId('series:Slow Horses')).toBe(true)
+  expect(isPosterId('film:Face/Off')).toBe(true)
+  for (const bad of [
+    'series:',
+    'show:Slow Horses',
+    'film:a\nb',
+    `film:${'a'.repeat(201)}`,
+    '../System/Info'
+  ])
+    expect(isPosterId(bad)).toBe(false)
 })
 
 test('only plain item IDs are accepted', () => {
