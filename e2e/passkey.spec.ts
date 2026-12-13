@@ -8,8 +8,7 @@ test.use({ trace: 'off' })
 // holds a discoverable credential and approves user verification. While
 // presence is simulated it also answers the sign-in page's passkey autofill
 // (a pending conditional WebAuthn request) at once, where a real person would
-// pick the passkey first. So presence stays off until the button's own
-// request has replaced the autofill one.
+// pick the passkey first, so the test can pause it.
 async function addVirtualAuthenticator(page: Page) {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('WebAuthn.enable')
@@ -55,9 +54,29 @@ test('a member adds a passkey, signs out and signs back in with it', async ({
       .map((c) => c.name)
       .filter((name) => name.includes('session_token'))
   const name = `E2E ${info.project.name} passkey`
+  let passed = false
   try {
     const page = await context.newPage()
     const authenticator = await addVirtualAuthenticator(page)
+    // Presence comes back on only when the page asks for a passkey other than
+    // by autofill (the button's request), just before that request reaches
+    // the authenticator. @simplewebauthn aborts the pending autofill request
+    // first, so the authenticator answers the button and nothing else.
+    // Turning presence on after the click instead races the button's request,
+    // and a request already waiting when presence comes on is never answered.
+    await page.exposeFunction('beforePasskeyRequest', async () => {
+      await authenticator.present(true)
+    })
+    await page.addInitScript(() => {
+      const get = navigator.credentials.get.bind(navigator.credentials)
+      navigator.credentials.get = async (options) => {
+        if (options?.publicKey && options.mediation !== 'conditional')
+          await (
+            window as unknown as { beforePasskeyRequest: () => Promise<void> }
+          ).beforePasskeyRequest()
+        return get(options)
+      }
+    })
 
     await page.goto('/auth/sign-in?redirectTo=%2Fprofile')
     // Typing before React hydrates the form is lost (see e2e/fixtures.ts).
@@ -91,11 +110,11 @@ test('a member adds a passkey, signs out and signs back in with it', async ({
     await expect(page.getByText('Sign in to Trackarr')).toBeVisible()
 
     // No email or password: the passkey alone signs the member back in.
-    // Pressing the button starts a modal request, which cancels the page's
-    // pending autofill request. Only then is presence turned on, so the
-    // button's request is the one the authenticator answers.
+    // Presence is still off, so the page's passkey autofill waits; the
+    // button's request turns it on (see above). With presence on, the
+    // authenticator answers the autofill at once, and the page could sign in
+    // and leave before the click landed (about 3 runs in 25).
     await page.getByRole('button', { name: 'Continue with Passkey' }).click()
-    await authenticator.present(true)
     await expect(page).toHaveURL(/\/$/)
     await expect(
       page.getByRole('heading', { level: 1, name: 'Trackarr' })
@@ -115,14 +134,19 @@ test('a member adds a passkey, signs out and signs back in with it', async ({
     await confirm.getByRole('button', { name: 'Delete passkey' }).click()
     await expect(confirm).toHaveCount(0)
     await expect(page.getByText('No passkeys')).toBeVisible()
+    passed = true
   } finally {
-    // Even if a step above failed, the shared member keeps no passkey, so the
-    // next project's run and the profile page's checks start from none.
+    // If a step failed, the member's passkey is still there. Remove it, so
+    // the next project's run and the profile page's checks start from none.
+    // Neither this nor a close error after a timeout may hide the step that
+    // failed.
     await withDatabase(
-      (sql) => sql`DELETE FROM auth_passkey WHERE name = ${name}`
-    )
-    // After a timeout the context may already be gone; that must not hide
-    // the step that failed.
-    await context.close().catch(() => {})
+      (sql) => sql`DELETE FROM auth_passkey WHERE name = ${name}
+        AND user_id IN (SELECT id FROM auth_user
+          WHERE email = ${process.env.E2E_USERNAME!})`
+    ).catch((error) => console.error('Could not remove the passkey:', error))
+    await context.close().catch((error) => {
+      if (passed) throw error
+    })
   }
 })
