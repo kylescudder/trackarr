@@ -52,7 +52,8 @@
   --ink: #1b2230;
   --rule: #9fb0a3;
   --grid: #d6dfd3;
-  --now: #e0322b;
+  /* Dark enough for text on the paper (4.9:1, WCAG AA). */
+  --now: #c8251f;
   --background: var(--paper);
   --foreground: var(--ink);
   --card: #f6f8f4;

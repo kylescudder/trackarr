@@ -1,7 +1,7 @@
 import type { PasskeyAuthClient } from '@better-auth-ui/core/plugins/passkey'
 import { useAuth, useAuthPlugin } from '@better-auth-ui/react'
 import { useListPasskeys } from '@better-auth-ui/react/plugins/passkey'
-import { Fragment, useState } from 'react'
+import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -53,11 +53,12 @@ export function Passkeys({ className }: PasskeysProps) {
             <PasskeysEmpty onAddPress={() => setAddOpen(true)} />
           ) : (
             <ItemGroup className='gap-0'>
+              {/* ItemGroup is a list, so each passkey is a list item. */}
               {passkeys.map((passkey, index) => (
-                <Fragment key={passkey.id}>
+                <div role='listitem' key={passkey.id}>
                   {index > 0 && <ItemSeparator />}
                   <Passkey passkey={passkey} />
-                </Fragment>
+                </div>
               ))}
             </ItemGroup>
           )}

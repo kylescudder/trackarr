@@ -305,7 +305,9 @@ function BarView({
               </h4>
               {detail && <p className='truncate text-sm'>{detail}</p>}
               <p className='text-muted-foreground mt-0.5 line-clamp-2 text-sm'>
-                <span className='font-semibold text-(--pen)'>
+                {/* The pen ink, deepened towards the page's ink so every pen reads at
+                    WCAG AA (4.5:1) on its own tinted bar. */}
+                <span className='font-semibold text-[color-mix(in_oklab,var(--pen)_70%,var(--ink))]'>
                   {watch.userName}
                 </span>
                 {meta.slice(watch.userName.length)}
