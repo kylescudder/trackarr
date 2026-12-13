@@ -174,6 +174,7 @@ function remember(itemId: string, info: ItemInfo | null, now: number) {
 export function clearCaches() {
   itemCache.clear()
   usersCache = undefined
+  logUserIds.clear()
 }
 
 const ITEM_BATCH = 100
@@ -239,7 +240,36 @@ async function readUsers(now = Date.now()) {
   if (!parsed.success) throw unexpected('user data')
   const users = new Map(parsed.data.map((user) => [user.Id, user.Name]))
   usersCache = { users, at: now }
+  logUserIds.clear()
   return users
+}
+
+// Emby's activity log names each user by an internal number ("1"), while
+// /Users, /Sessions and the user-scoped item routes use the user's ID (a
+// GUID), and answer 500 for the number. Emby resolves /Users/{number}, so
+// each number is looked up once and the log is rewritten to the real IDs.
+// A number Emby can't resolve (a deleted user) is kept as it is.
+const logUserIds = new Map<string, string | null>()
+
+async function resolveLogUsers(
+  entries: LogEntry[],
+  users: Map<string, string>
+): Promise<LogEntry[]> {
+  for (const userId of new Set(entries.map((entry) => entry.userId))) {
+    if (!userId || users.has(userId) || logUserIds.has(userId)) continue
+    const body = await emby(
+      `Users/${encodeURIComponent(userId)}`,
+      {},
+      { missingOk: true }
+    )
+    const user = z.object({ Id: id }).safeParse(body)
+    logUserIds.set(userId, user.success ? user.data.Id : null)
+  }
+  return entries.map((entry) => ({
+    ...entry,
+    userId:
+      (entry.userId && logUserIds.get(entry.userId)) || entry.userId || null
+  }))
 }
 
 async function readSessions() {
@@ -250,13 +280,19 @@ async function readSessions() {
 
 export async function activity(days: number, now = Date.now()) {
   const from = now - days * DAY_MS
-  const [{ entries, truncated }, users, sessions] = await Promise.all([
+  const [log, users, sessions] = await Promise.all([
     readLog(from - LOOKBACK_MS),
     readUsers(now),
     readSessions()
   ])
+  const { truncated } = log
+  const entries = await resolveLogUsers(log.entries, users)
   const items = await readItems(
-    entries.map((entry) => ({ itemId: entry.itemId!, userId: entry.userId })),
+    entries.map((entry) => ({
+      itemId: entry.itemId!,
+      // Only a user Emby knows can be asked for an item directly.
+      userId: entry.userId && users.has(entry.userId) ? entry.userId : null
+    })),
     now
   )
   const playing = new Set(

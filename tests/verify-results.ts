@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-const MINIMUM_TESTS = 83
+const MINIMUM_TESTS = 84
 // The three runs in package.json's "test" script, each writing JUnit XML.
 const RUNS = ['tests', 'server', 'client'].map(
   (name) => `state/unit/${name}.xml`
