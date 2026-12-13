@@ -325,7 +325,7 @@ export function buildWatches({
   for (const draft of drafts) {
     const ended = draft.stoppedAt ?? draft.startedAt!
     if (ended < from) continue
-    if (insideAnother(draft, drafts)) continue
+    if (insideAnother(draft, drafts, playing)) continue
     const known = items.get(draft.itemId)
     const info = known ?? describeRemoved(draft.itemId, draft.name)
     if (info.kind === 'extra') {
@@ -380,20 +380,29 @@ export function buildWatches({
 
 // A play that falls inside a longer play of the same thing by the same person,
 // on another device, is part of that watch: a glance at a second screen.
-function insideAnother(draft: Draft, drafts: Draft[]) {
+function insideAnother(draft: Draft, drafts: Draft[], playing: Set<string>) {
   if (draft.startedAt === null || draft.stoppedAt === null) return false
-  return drafts.some(
-    (other) =>
-      other !== draft &&
-      other.userId === draft.userId &&
-      other.itemId === draft.itemId &&
-      other.startedAt !== null &&
+  const length = draft.stoppedAt - draft.startedAt
+  return drafts.some((other) => {
+    if (
+      other === draft ||
+      other.userId !== draft.userId ||
+      other.itemId !== draft.itemId ||
+      other.startedAt === null
+    )
+      return false
+    // Unstopped counts as running only while Emby is playing it now; a
+    // missed stop says nothing about how long it played.
+    const end =
+      other.stoppedAt ??
+      (playing.has(`${other.userId ?? ''}:${other.itemId}`) ? Infinity : null)
+    return (
+      end !== null &&
       other.startedAt <= draft.startedAt! &&
-      // Still open (or playing) counts as running until now.
-      (other.stoppedAt ?? Infinity) >= draft.stoppedAt! &&
-      (other.stoppedAt ?? Infinity) - other.startedAt >
-        draft.stoppedAt! - draft.startedAt!
-  )
+      end >= draft.stoppedAt! &&
+      end - other.startedAt > length
+    )
+  })
 }
 
 // Short plays are hidden by default, but only when their length is known.

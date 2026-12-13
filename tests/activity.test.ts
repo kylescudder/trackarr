@@ -194,6 +194,29 @@ test('each device is paired on its own, and a second screen folds into the watch
   expect(tv('20:00', '21:30')).toHaveLength(2)
 })
 
+test('a watch with a missed stop never swallows a later watch', () => {
+  // The TV never logged its stop; days later the laptop played it through.
+  const entries = [
+    play('start', '09:00', 'film', 'u1', 'kyle is playing Roofman on Apple TV'),
+    play('start', '18:00', 'film', 'u1', 'kyle is playing Roofman on Laptop'),
+    play(
+      'stop',
+      '20:00',
+      'film',
+      'u1',
+      'kyle has finished playing Roofman on Laptop'
+    )
+  ]
+  const listed = (playing?: Set<string>) =>
+    build(entries, playing).watches.map((w) => [w.state, w.minutes])
+  expect(listed()).toEqual([
+    ['stopped', 120],
+    ['open', null]
+  ])
+  // Unless Emby is playing it now, when the laptop was the second screen.
+  expect(listed(new Set(['u1:film']))).toEqual([['playing', null]])
+})
+
 test('two people watching the same thing are two watches', () => {
   const { watches, people } = build([
     play('start', '12:00', 'film', 'u1'),
