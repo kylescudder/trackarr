@@ -7,6 +7,16 @@ import { expect, expectNoSidewaysScroll, test, withDatabase } from './fixtures'
 // every project (desktop, phone-sized Chromium and iPhone WebKit) for:
 // - axe's WCAG 2.1 A and AA rules (names, labels, contrast, landmarks, ARIA);
 // - nothing wider than the screen, which on a phone means sideways scrolling.
+// The profile's buttons stay disabled (and half transparent, which axe
+// skips) until the session loads, then fade in. Checking before that can
+// catch a button mid-fade and report it as low contrast.
+async function profileReady(page: Page) {
+  await page.getByLabel('Verified email').waitFor()
+  for (const name of ['Save changes', 'Update password']) {
+    await expect(page.getByRole('button', { name })).toBeEnabled()
+  }
+}
+
 const PAGES = [
   {
     name: 'timeline',
@@ -21,7 +31,7 @@ const PAGES = [
   {
     name: 'profile',
     path: '/profile',
-    ready: (page: Page) => page.getByLabel('Verified email').waitFor()
+    ready: profileReady
   },
   {
     name: 'not found',
@@ -90,6 +100,7 @@ test('the profile with a passkey listed is accessible', async ({
   try {
     await page.goto('/profile')
     await expect(page.getByText(name, { exact: true })).toBeVisible()
+    await profileReady(page)
     await check(page, 'profile with a passkey')
     await info.attach('profile with a passkey', {
       body: await page.screenshot({ fullPage: true }),
