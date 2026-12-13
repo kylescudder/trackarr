@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The chart in miniature: the red now line, and three pens' bars as long
+       as they played. -->
+  <rect width="512" height="512" fill="#edf1ea"/>
+  <g stroke="#d6dfd3" stroke-width="4">
+    <path d="M64 216h384M64 312h384M64 408h384"/>
+  </g>
+  <rect x="64" y="104" width="384" height="20" rx="10" fill="#e0322b"/>
+  <rect x="104" y="140" width="88" height="268" rx="14" fill="#2f4fd8"/>
+  <rect x="212" y="236" width="88" height="172" rx="14" fill="#1e8a5a"/>
+  <rect x="320" y="172" width="88" height="112" rx="14" fill="#7a3fc8"/>
+</svg>

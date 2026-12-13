@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+.github
+.husky
+.env
+.env.*
+artifacts
+test-results
+playwright-report

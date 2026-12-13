@@ -1,0 +1,86 @@
+name: CI
+on:
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.6-alpine
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: postgres
+          # Only this disposable job-local PostgreSQL uses trust authentication.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies
+        run: HUSKY=0 bun install --frozen-lockfile
+      - name: Check dependency advisories
+        run: bun audit --audit-level high
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Lint
+        run: bun run lint
+      - name: Check formatting
+        run: bun run format:check
+      - name: Test, including auth against a real database
+        env:
+          TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+        run: bun run test
+      - name: Build
+        run: bun run build
+      - name: Build the production image without publishing
+        run: docker build --build-arg TRACKARR_REVISION="$GITHUB_SHA" -t trackarr:ci .
+
+  e2e:
+    name: E2E tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies
+        run: HUSKY=0 bun install --frozen-lockfile
+      - name: Install PostgreSQL tools for the disposable database harness
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql
+          pg_config --bindir >> "$GITHUB_PATH"
+      - name: Install Chromium and WebKit
+        run: bunx --no-install playwright install --with-deps chromium webkit
+      - name: Run end-to-end tests
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e-ci
+          bun run test:e2e 2>&1 | tee artifacts/e2e-ci/run.log
+      - name: Save test reports and evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-evidence
+          retention-days: 7
+          path: |
+            state/e2e/playwright-report/
+            state/e2e/test-results/
+            artifacts/e2e-ci/

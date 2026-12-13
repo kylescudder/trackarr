@@ -1,0 +1,323 @@
+import { expect, test } from 'bun:test'
+import {
+  buildWatches,
+  describeItem,
+  describeRemoved,
+  filterWatches,
+  playbackEvent,
+  subtitle,
+  type ItemInfo,
+  type LogEntry,
+  type LogFilters
+} from '../shared/activity'
+
+const NOW = Date.parse('2026-12-12T20:00:00Z')
+const at = (time: string) => `2026-12-12T${time}:00Z`
+let nextId = 1
+const play = (
+  event: LogEntry['event'],
+  time: string,
+  itemId: string,
+  userId: string | null = 'u1',
+  name = 'kyle is playing something'
+): LogEntry => ({
+  id: String(nextId++),
+  event,
+  date: at(time),
+  userId,
+  itemId,
+  name
+})
+
+const film = describeItem({
+  Id: 'film',
+  Name: 'Roofman',
+  Type: 'Movie',
+  ProductionYear: 2025,
+  RunTimeTicks: 126 * 600_000_000,
+  ImageTags: { Primary: 'p' }
+})
+const episode = describeItem({
+  Id: 'ep',
+  Name: 'Judgement',
+  Type: 'Episode',
+  SeriesName: 'Slow Horses',
+  SeriesId: 'series',
+  SeriesPrimaryImageTag: 's',
+  ParentIndexNumber: 6,
+  IndexNumber: 6,
+  RunTimeTicks: 58 * 600_000_000,
+  ImageTags: { Primary: 'e' }
+})
+const trailer = describeItem({
+  Id: 'trailer',
+  Name: 'Roofman',
+  Type: 'Trailer'
+})
+const featurette = describeItem({
+  Id: 'featurette',
+  Name: 'Making Roofman',
+  Type: 'Video',
+  ExtraType: 'BehindTheScenes'
+})
+const song = describeItem({ Id: 'song', Name: 'Song', Type: 'Audio' })
+const items = new Map<string, ItemInfo | null>(
+  [film, episode, trailer, featurette, song].map((item) => [item.id, item])
+)
+const users = new Map([
+  ['u1', 'kyle'],
+  ['u2', 'sam']
+])
+const build = (entries: LogEntry[], playing?: Set<string>) =>
+  buildWatches({
+    // Emby lists its log newest first.
+    entries: [...entries].reverse(),
+    items,
+    users,
+    playing,
+    from: NOW - 7 * 86_400_000
+  })
+
+test('Emby playback types are recognised, including older servers', () => {
+  expect(playbackEvent('playback.start')).toBe('start')
+  expect(playbackEvent('playback.stop')).toBe('stop')
+  expect(playbackEvent('VideoPlayback')).toBe('start')
+  expect(playbackEvent('VideoPlaybackStopped')).toBe('stop')
+  expect(playbackEvent('AuthenticationSucceeded')).toBeNull()
+  expect(playbackEvent('SessionEnded')).toBeNull()
+})
+
+test('library items are classified, and episodes use their series poster', () => {
+  expect(film).toMatchObject({
+    kind: 'film',
+    year: 2025,
+    runtimeMinutes: 126,
+    posterId: 'film'
+  })
+  expect(episode).toMatchObject({
+    kind: 'episode',
+    series: 'Slow Horses',
+    season: 6,
+    episode: 6,
+    posterId: 'series'
+  })
+  expect(trailer.kind).toBe('extra')
+  expect(featurette.kind).toBe('extra')
+  expect(song.kind).toBe('other')
+  expect(describeItem({ Id: 'x', Type: 'Movie' }).posterId).toBeNull()
+})
+
+test('a start and its stop become one watch, and trailers are cut', () => {
+  // The evening in the screenshot: a trailer, then the film.
+  const { watches, cut, people } = build([
+    play('start', '18:40', 'trailer'),
+    play('stop', '18:42', 'trailer'),
+    play('start', '18:46', 'film'),
+    play('stop', '20:52', 'film')
+  ])
+  expect(cut).toEqual({ extras: 1, other: 0 })
+  expect(watches).toHaveLength(1)
+  expect(watches[0]).toMatchObject({
+    title: 'Roofman',
+    kind: 'film',
+    userName: 'kyle',
+    startedAt: at('18:46').replace(':00Z', ':00.000Z'),
+    stoppedAt: at('20:52').replace(':00Z', ':00.000Z'),
+    minutes: 126,
+    state: 'stopped',
+    removed: false
+  })
+  expect(people).toEqual([{ id: 'u1', name: 'kyle' }])
+})
+
+test('extras, music and other non-film plays are counted but never listed', () => {
+  const { watches, cut } = build([
+    play('start', '10:00', 'featurette'),
+    play('stop', '10:05', 'featurette'),
+    play('start', '10:06', 'song'),
+    play('stop', '10:09', 'song')
+  ])
+  expect(watches).toEqual([])
+  expect(cut).toEqual({ extras: 1, other: 1 })
+})
+
+test('repeated starts and stops, and a quick resume, fold into one watch', () => {
+  const { watches } = build([
+    play('start', '17:34', 'ep'),
+    play('start', '17:35', 'ep'),
+    play('stop', '17:50', 'ep'),
+    play('stop', '17:50', 'ep'),
+    // Back within ten minutes: the same sitting.
+    play('start', '17:58', 'ep'),
+    play('stop', '18:37', 'ep')
+  ])
+  expect(watches).toHaveLength(1)
+  expect(watches[0]).toMatchObject({ minutes: 63, state: 'stopped' })
+})
+
+test('coming back to something much later is a separate watch', () => {
+  const { watches } = build([
+    play('start', '12:00', 'film'),
+    play('stop', '13:00', 'film'),
+    play('start', '19:00', 'film'),
+    play('stop', '20:00', 'film')
+  ])
+  expect(watches.map((w) => w.minutes)).toEqual([60, 60])
+  // Newest first.
+  expect(watches[0].startedAt).toBe(new Date(at('19:00')).toISOString())
+})
+
+test('two people watching the same thing are two watches', () => {
+  const { watches, people } = build([
+    play('start', '12:00', 'film', 'u1'),
+    play('start', '12:01', 'film', 'u2'),
+    play('stop', '14:00', 'film', 'u2'),
+    play('stop', '14:01', 'film', 'u1')
+  ])
+  expect(watches.map((w) => w.userName).sort()).toEqual(['kyle', 'sam'])
+  expect(people.map((p) => p.name)).toEqual(['kyle', 'sam'])
+})
+
+test('an unstopped play is playing only if Emby is playing it now', () => {
+  const entries = [play('start', '19:30', 'ep')]
+  expect(build(entries).watches[0].state).toBe('open')
+  expect(build(entries, new Set(['u1:ep'])).watches[0].state).toBe('playing')
+  expect(build(entries, new Set(['u2:ep'])).watches[0].state).toBe('open')
+})
+
+test('a stop whose start is older than the log still lists the watch', () => {
+  const { watches } = build([play('stop', '09:00', 'film')])
+  expect(watches[0]).toMatchObject({
+    startedAt: null,
+    minutes: null,
+    state: 'stopped'
+  })
+})
+
+test('watches that ended before the window are left out', () => {
+  const { watches } = buildWatches({
+    entries: [
+      play('start', '08:00', 'film'),
+      play('stop', '09:00', 'film'),
+      play('start', '10:00', 'ep'),
+      play('stop', '11:00', 'ep')
+    ],
+    items,
+    users,
+    from: Date.parse(at('10:30'))
+  })
+  expect(watches.map((w) => w.itemId)).toEqual(['ep'])
+})
+
+test('items Emby no longer has are described from the log sentence', () => {
+  const { watches, cut } = buildWatches({
+    entries: [
+      play(
+        'start',
+        '17:34',
+        'gone-trailer',
+        'u1',
+        'kyle is playing Natural Born Killers - Trailer of the film'
+      ),
+      play(
+        'stop',
+        '17:35',
+        'gone-trailer',
+        'u1',
+        'kyle has finished playing Natural Born Killers - Trailer of the film'
+      ),
+      play(
+        'start',
+        '18:00',
+        'gone-film',
+        'u1',
+        'kyle is playing Silver Linings Playbook - Silver Linings Playbook (2012)'
+      ),
+      play(
+        'stop',
+        '20:00',
+        'gone-film',
+        'u1',
+        'kyle has finished playing Silver Linings Playbook - Silver Linings Playbook (2012)'
+      ),
+      play(
+        'start',
+        '20:10',
+        'gone-ep',
+        'u9',
+        'alex is playing Slow Horses - S6, Ep6 - Judgement'
+      ),
+      play(
+        'stop',
+        '21:00',
+        'gone-ep',
+        'u9',
+        'alex has finished playing Slow Horses - S6, Ep6 - Judgement'
+      )
+    ],
+    items: new Map(),
+    users,
+    from: 0
+  })
+  expect(cut.extras).toBe(1)
+  expect(watches.map((w) => [w.kind, w.title, w.series, w.userName])).toEqual([
+    ['episode', 'Judgement', 'Slow Horses', 'alex'],
+    ['film', 'Silver Linings Playbook', null, 'kyle']
+  ])
+  expect(watches.every((w) => w.removed)).toBe(true)
+})
+
+test('removed items are matched as extras by their usual suffixes', () => {
+  for (const name of [
+    'kyle is playing Roofman - Roofman (2025)-trailer',
+    'kyle is playing Dune - Teaser 2',
+    'kyle is playing Heat - Behind the Scenes',
+    'kyle is playing Alien - Deleted Scene 3',
+    'kyle is playing Up - Featurette',
+    'kyle is playing Heat - Heat (1995)-sample'
+  ])
+    expect(describeRemoved('x', name).kind).toBe('extra')
+  for (const name of [
+    'kyle is playing Trainspotting - Trainspotting (1996)',
+    'kyle is playing The Sample Man',
+    'kyle is playing Trailer Park Boys - S1, Ep1 - Take Your Little Gun'
+  ])
+    expect(describeRemoved('x', name).kind).not.toBe('extra')
+})
+
+test('filters choose a person, a kind, short plays and a title', () => {
+  const { watches } = build([
+    play('start', '10:00', 'film', 'u1'),
+    play('stop', '10:01', 'film', 'u1'),
+    play('start', '12:00', 'ep', 'u2'),
+    play('stop', '13:00', 'ep', 'u2'),
+    play('start', '14:00', 'film', 'u1'),
+    play('stop', '16:00', 'film', 'u1')
+  ])
+  const base: LogFilters = {
+    person: 'all',
+    kind: 'all',
+    query: '',
+    includeShort: false
+  }
+  const titles = (filters: Partial<LogFilters>) =>
+    filterWatches(watches, { ...base, ...filters }).map(
+      (w) => `${w.title}:${w.minutes}`
+    )
+  expect(titles({})).toEqual(['Roofman:120', 'Judgement:60'])
+  expect(titles({ includeShort: true })).toEqual([
+    'Roofman:120',
+    'Judgement:60',
+    'Roofman:1'
+  ])
+  expect(titles({ person: 'u2' })).toEqual(['Judgement:60'])
+  expect(titles({ kind: 'film' })).toEqual(['Roofman:120'])
+  expect(titles({ query: 'slow' })).toEqual(['Judgement:60'])
+  expect(titles({ query: '  ROOF ' })).toEqual(['Roofman:120'])
+})
+
+test('subtitles show season and episode, or the year', () => {
+  expect(subtitle(episode)).toBe('S6 E6')
+  expect(subtitle(film)).toBe('2025')
+  expect(subtitle({ ...film, year: null })).toBe('')
+})
