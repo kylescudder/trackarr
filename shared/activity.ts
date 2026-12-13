@@ -29,7 +29,8 @@ export interface ItemInfo {
   episode: number | null
   year: number | null
   runtimeMinutes: number | null
-  // The item whose poster to show: the series for an episode.
+  // The item whose poster to show: the series for an episode. For an item
+  // Emby no longer has, "series:<name>" or "film:<name>" (see describeRemoved).
   posterId: string | null
 }
 
@@ -168,27 +169,44 @@ const EXTRA_NAME =
 const SENTENCE =
   /^.*?\b(?:is playing|has finished playing|has stopped playing|stopped playing|started playing)\s+/i
 const EPISODE_NAME = /^(.*?)\s+-\s+S(\d+),\s*Ep?(\d+)\s*(?:-\s+(.*))?$/i
+// Emby ends each sentence with the device: "… on Apple TV".
+const DEVICE = /\s+on\s+((?:(?!\s+on\s).)+)$/i
+
+// The device a log sentence names, or '' when it names none.
+export const deviceOf = (sentence: string) =>
+  sentence.match(DEVICE)?.[1].trim() ?? ''
 
 // An item that has left the library, described from the log sentence alone.
+// Its poster is looked up by name: the series for an episode, else the film.
 export function describeRemoved(itemId: string, sentence: string): ItemInfo {
-  const text = sentence.replace(SENTENCE, '').trim() || 'Unknown title'
-  const base = {
-    id: itemId,
-    year: null,
-    runtimeMinutes: null,
-    posterId: null
-  }
+  const text = sentence.replace(SENTENCE, '').replace(DEVICE, '').trim()
+  if (!text)
+    return {
+      id: itemId,
+      kind: 'film',
+      title: 'Unknown title',
+      series: null,
+      season: null,
+      episode: null,
+      year: null,
+      runtimeMinutes: null,
+      posterId: null
+    }
+  const base = { id: itemId, year: null, runtimeMinutes: null }
   // Episodes first: a series can have "Trailer" in its name.
   const episode = text.match(EPISODE_NAME)
-  if (episode)
+  if (episode) {
+    const series = episode[1].trim()
     return {
       ...base,
       kind: 'episode',
       title: episode[4]?.trim() || `Episode ${Number(episode[3])}`,
-      series: episode[1].trim(),
+      series,
       season: Number(episode[2]),
-      episode: Number(episode[3])
+      episode: Number(episode[3]),
+      posterId: `series:${series}`
     }
+  }
   if (EXTRA_NAME.test(text))
     return {
       ...base,
@@ -196,16 +214,21 @@ export function describeRemoved(itemId: string, sentence: string): ItemInfo {
       title: text,
       series: null,
       season: null,
-      episode: null
+      episode: null,
+      posterId: null
     }
-  // "Film - Film (2012)" names the film, then its file.
+  // "Film - Film (2012)" names the film, then its file. A title with a dash
+  // of its own ("Mission: Impossible - Fallout") is kept whole.
+  const [name, ...rest] = text.split(' - ')
+  const title = rest.join(' - ').startsWith(name) ? name.trim() : text
   return {
     ...base,
     kind: 'film',
-    title: text.split(' - ')[0].trim(),
+    title,
     series: null,
     season: null,
-    episode: null
+    episode: null,
+    posterId: `film:${title}`
   }
 }
 
@@ -243,7 +266,9 @@ export function buildWatches({
   const open = new Map<string, Draft>()
   const last = new Map<string, Draft>()
   for (const entry of ordered) {
-    const key = `${entry.userId ?? ''}:${entry.itemId}`
+    // Each device is paired on its own: a film started on the TV, glanced at
+    // on a laptop and stopped on the laptop is still playing on the TV.
+    const key = `${entry.userId ?? ''}:${entry.itemId}:${deviceOf(entry.name)}`
     const at = time(entry)
     const previous = last.get(key)
     const resumed =
@@ -275,11 +300,14 @@ export function buildWatches({
       last.set(key, current)
       continue
     }
-    // A repeated stop, or a stop whose start is older than the log we read.
-    if (previous && resumed) {
-      previous.stoppedAt = at
+    // A repeated stop, with no start since the last: Emby logs more as a
+    // player pauses or closes. Soon after, it is a pause that ran on; later,
+    // nothing was playing, so it is ignored rather than drawn as a watch.
+    if (previous) {
+      if (resumed) previous.stoppedAt = at
       continue
     }
+    // A stop whose start is older than the log we read.
     const draft: Draft = {
       id: entry.id,
       userId: entry.userId,
@@ -297,6 +325,7 @@ export function buildWatches({
   for (const draft of drafts) {
     const ended = draft.stoppedAt ?? draft.startedAt!
     if (ended < from) continue
+    if (insideAnother(draft, drafts)) continue
     const known = items.get(draft.itemId)
     const info = known ?? describeRemoved(draft.itemId, draft.name)
     if (info.kind === 'extra') {
@@ -347,6 +376,24 @@ export function buildWatches({
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name))
   }
+}
+
+// A play that falls inside a longer play of the same thing by the same person,
+// on another device, is part of that watch: a glance at a second screen.
+function insideAnother(draft: Draft, drafts: Draft[]) {
+  if (draft.startedAt === null || draft.stoppedAt === null) return false
+  return drafts.some(
+    (other) =>
+      other !== draft &&
+      other.userId === draft.userId &&
+      other.itemId === draft.itemId &&
+      other.startedAt !== null &&
+      other.startedAt <= draft.startedAt! &&
+      // Still open (or playing) counts as running until now.
+      (other.stoppedAt ?? Infinity) >= draft.stoppedAt! &&
+      (other.stoppedAt ?? Infinity) - other.startedAt >
+        draft.stoppedAt! - draft.startedAt!
+  )
 }
 
 // Short plays are hidden by default, but only when their length is known.
