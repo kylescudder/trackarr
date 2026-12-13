@@ -7,6 +7,7 @@
 // Test-only control endpoint (not part of Trackarr):
 //   GET  /control?to=<address>  the messages sent to that address
 //   GET  /control                every message sent (e2e/redact.ts)
+//                                Both also say whether email is failing.
 //   POST /control {fail: true}   refuse every email until {fail: false}
 
 export interface SentEmail {
@@ -45,6 +46,7 @@ export function startFakeBrevo({
         }
         const to = url.searchParams.get('to')?.toLowerCase()
         return Response.json({
+          failing,
           messages: url.searchParams.has('to')
             ? sent.filter((message) => message.to === to)
             : sent

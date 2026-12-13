@@ -1,5 +1,5 @@
-import { test, expect, type BrowserContext } from '@playwright/test'
-import { formReady } from './fixtures'
+import type { BrowserContext } from '@playwright/test'
+import { expect, formReady, test } from './fixtures'
 
 // Signing in types the throwaway member's password, so keep it out of traces.
 test.use({ trace: 'off' })
