@@ -1,12 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- The chart in miniature: the red now line, and three pens' bars as long
-       as they played. -->
-  <rect width="512" height="512" fill="#edf1ea"/>
-  <g stroke="#d6dfd3" stroke-width="4">
-    <path d="M64 216h384M64 312h384M64 408h384"/>
-  </g>
-  <rect x="64" y="104" width="384" height="20" rx="10" fill="#e0322b"/>
-  <rect x="104" y="140" width="88" height="268" rx="14" fill="#2f4fd8"/>
-  <rect x="212" y="236" width="88" height="172" rx="14" fill="#1e8a5a"/>
-  <rect x="320" y="172" width="88" height="112" rx="14" fill="#7a3fc8"/>
+  <!-- A T for Trackarr, drawn as the chart: the red now line and its mark
+       across the top, and three pens hanging from it as long as they played. -->
+  <rect width="512" height="512" fill="#1b2230"/>
+  <rect x="64" y="96" width="384" height="56" rx="28" fill="#ff4438"/>
+  <circle cx="92" cy="124" r="44" fill="#ff4438"/>
+  <rect x="200" y="184" width="112" height="264" rx="56" fill="#edf1ea"/>
+  <rect x="88" y="184" width="80" height="152" rx="40" fill="#5b7cff"/>
+  <rect x="344" y="184" width="80" height="88" rx="40" fill="#2fb37a"/>
 </svg>
