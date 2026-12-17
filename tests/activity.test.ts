@@ -217,6 +217,117 @@ test('a watch with a missed stop never swallows a later watch', () => {
   expect(listed(new Set(['u1:film']))).toEqual([['playing', null]])
 })
 
+test('pausing for a while and coming back is still one watch', () => {
+  const iso = (time: string) => new Date(at(time)).toISOString()
+  // An evening of Roofman with three long pauses.
+  const { watches } = build([
+    play('start', '17:50', 'film'),
+    play('stop', '18:40', 'film'),
+    play('start', '19:30', 'film'),
+    play('stop', '19:50', 'film'),
+    play('start', '20:20', 'film'),
+    play('stop', '20:40', 'film'),
+    play('start', '21:30', 'film'),
+    play('stop', '22:00', 'film')
+  ])
+  expect(watches).toHaveLength(1)
+  expect(watches[0]).toMatchObject({
+    startedAt: iso('17:50'),
+    stoppedAt: iso('22:00'),
+    minutes: 250,
+    state: 'stopped'
+  })
+  // Back and still playing: the watch is playing.
+  const resumed = build(
+    [
+      play('start', '17:50', 'film'),
+      play('stop', '18:40', 'film'),
+      play('start', '19:30', 'film')
+    ],
+    new Set(['u1:film'])
+  ).watches
+  expect(resumed.map((w) => [w.startedAt, w.state])).toEqual([
+    [iso('17:50'), 'playing']
+  ])
+})
+
+test("a pause's stops logged under another device or item join the watch", () => {
+  const iso = (time: string) => new Date(at(time)).toISOString()
+  // The start on the TV never logged its stop; each pause logged a stop
+  // that has no start of its own, under another name for the film.
+  const stop = (time: string, itemId: string, device: string) =>
+    play(
+      'stop',
+      time,
+      itemId,
+      'u1',
+      `kyle has finished playing Roofman on ${device}`
+    )
+  const { watches } = build([
+    play('start', '17:50', 'film', 'u1', 'kyle is playing Roofman on Apple TV'),
+    stop('19:14', 'gone-1', 'Apple TV'),
+    stop('20:24', 'gone-2', 'Apple TV'),
+    stop('20:54', 'film', 'Living Room'),
+    stop('21:44', 'gone-3', 'Apple TV')
+  ])
+  expect(watches.map((w) => [w.title, w.startedAt, w.stoppedAt])).toEqual([
+    ['Roofman', iso('17:50'), iso('21:44')]
+  ])
+  expect(watches[0].removed).toBe(false)
+  // While Emby still plays the start, a stray stop never ends the watch.
+  const stray = build(
+    [
+      play(
+        'start',
+        '17:50',
+        'film',
+        'u1',
+        'kyle is playing Roofman on Apple TV'
+      ),
+      stop('19:14', 'gone-1', 'Apple TV')
+    ],
+    new Set(['u1:film'])
+  ).watches
+  expect(stray.map((w) => w.state)).toEqual(['stopped', 'playing'])
+})
+
+test('playing something again after finishing it is a rewatch', () => {
+  // Roofman runs 126 minutes.
+  const { watches } = build([
+    play('start', '12:00', 'film'),
+    play('stop', '14:06', 'film'),
+    play('start', '14:30', 'film'),
+    play('stop', '16:36', 'film')
+  ])
+  expect(watches.map((w) => w.minutes)).toEqual([126, 126])
+})
+
+test('a pause never joins a different episode or person', () => {
+  const other = describeItem({
+    Id: 'ep7',
+    Name: 'Scars',
+    Type: 'Episode',
+    SeriesName: 'Slow Horses',
+    ParentIndexNumber: 6,
+    IndexNumber: 7,
+    RunTimeTicks: 58 * 600_000_000
+  })
+  const { watches } = buildWatches({
+    entries: [
+      play('start', '19:00', 'ep'),
+      play('stop', '19:20', 'ep'),
+      play('start', '19:40', 'ep7'),
+      play('stop', '20:30', 'ep7'),
+      play('start', '20:40', 'ep', 'u2'),
+      play('stop', '21:00', 'ep', 'u2')
+    ].reverse(),
+    items: new Map([...items, ['ep7', other]]),
+    users,
+    from: 0
+  })
+  expect(watches).toHaveLength(3)
+})
+
 test('two people watching the same thing are two watches', () => {
   const { watches, people } = build([
     play('start', '12:00', 'film', 'u1'),
