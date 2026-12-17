@@ -147,6 +147,10 @@ the log (`/System/ActivityLog/Entries`) and:
 - pairs each start with its stop for the same person and title, folding a
   repeated start or stop, and a stop followed by a start within 10 minutes,
   into one watch;
+- joins the same film or episode played again by the same person within 2
+  hours of a stop into one watch with a pause in it, whatever device or item
+  Emby logged it under, unless the first play reached 90% of the runtime (then
+  it is a rewatch);
 - hides plays under 2 minutes unless asked for;
 - marks a watch with no stop as playing now if Emby's sessions say so, and
   otherwise as "no stop recorded" (usually an Emby restart or a dropped
