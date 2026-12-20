@@ -1,6 +1,6 @@
 # Pull request end-to-end check
 
-Every pull request runs the permanent browser suite in the independent `E2E tests`
+Every pull request runs the permanent browser suite in the independent `E2E`
 job in `.github/workflows/ci.yml`. It has no dependency on lint, typechecking or
 unit-test jobs. Failures fail the check, and so does a run where any test was
 skipped, interrupted, retried or missing against `playwright test --list`
