@@ -82,7 +82,7 @@ trailer before a film that is still playing, and a song. Tests can switch it
 to an idle, empty, long (several pages) or failing log, or one with a film
 that has left the library.
 
-CI's `check` job also builds the production image and starts it with
+CI's `Check` job also builds the production image and starts it with
 `scripts/smoke-image.sh`: migrations run from the image, then the app must
 run as a non-root user, answer `/api/health` with the build's revision, keep
 signed-out visitors out, and pass Docker's `HEALTHCHECK`. Run it locally with

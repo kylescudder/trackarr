@@ -9,6 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
+    name: Check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -52,7 +53,7 @@ jobs:
         run: scripts/smoke-image.sh trackarr:ci postgres://postgres@127.0.0.1:5432/postgres "$GITHUB_SHA"
 
   e2e:
-    name: E2E tests
+    name: E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
