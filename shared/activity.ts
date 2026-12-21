@@ -112,10 +112,11 @@ export const SHORT_PLAY_MINUTES = 2
 // A stop and a start of the same thing this close together are one watch:
 // a pause long enough for the player to report a stop, or a reconnect.
 export const RESUME_GAP_MS = 10 * 60 * 1000
-// The same thing played again by the same person this soon after it stopped
-// is one watch with a pause in it, unless the first play ran to the end.
-// Emby doesn't always pair these itself: a long pause can leave stops with
-// no start, logged under another device name or item.
+// Playing on this soon after a stop is the same watch with a pause in it,
+// unless it had already played to the end. Emby's Apple TV and iPhone apps
+// log a stop at every pause and no start when playing resumes, so each stop
+// after the first, this soon after the last, means it played on until then.
+// Played again from a start, perhaps on another device, it is joined too.
 export const PAUSE_GAP_MS = 2 * 60 * 60 * 1000
 // A play this far through its runtime finished; playing it again is a rewatch.
 const FINISHED_SHARE = 0.9
@@ -282,6 +283,9 @@ export function buildWatches({
   const drafts: Draft[] = []
   const open = new Map<string, Draft>()
   const last = new Map<string, Draft>()
+  // When each person last started each item, to tell whether they played
+  // something else since a watch's last stop.
+  const starts = new Starts()
   for (const entry of ordered) {
     // Each device is paired on its own: a film started on the TV, glanced at
     // on a laptop and stopped on the laptop is still playing on the TV.
@@ -291,6 +295,7 @@ export function buildWatches({
     const resumed =
       previous?.stoppedAt != null && at - previous.stoppedAt <= RESUME_GAP_MS
     if (entry.event === 'start') {
+      starts.mark(entry.userId ?? '', entry.itemId!, at)
       // A second start while already playing is the same watch.
       if (open.has(key)) continue
       if (previous && resumed) {
@@ -322,11 +327,22 @@ export function buildWatches({
       last.set(key, current)
       continue
     }
-    // A repeated stop, with no start since the last: Emby logs more as a
-    // player pauses or closes. Soon after, it is a pause that ran on; later,
-    // nothing was playing, so it is ignored rather than drawn as a watch.
+    // A repeated stop, with no start since the last: Emby logs one at each
+    // pause, and resuming logs no start, so it played on until this stop.
+    // Long after, once it could have played through, or once the person has
+    // started something else, nothing was playing: a paused player still logs
+    // stops. Then the stop is ignored rather than drawn as a watch. (Coming
+    // back after something else logs a start, which joinPauses joins.)
     if (previous) {
-      if (resumed) previous.stoppedAt = at
+      if (
+        playedOn(previous, at, items.get(previous.itemId)?.runtimeMinutes) &&
+        !starts.otherSince(
+          previous.userId ?? '',
+          previous.itemId,
+          previous.stoppedAt!
+        )
+      )
+        previous.stoppedAt = at
       continue
     }
     // A stop whose start is older than the log we read.
@@ -412,11 +428,31 @@ export function buildWatches({
   }
 }
 
+// Whether a stop with no start of its own, at `at`, ends more of a watch:
+// soon after its last stop, before it could have played through even with
+// pauses, and not once a known stretch of playing reached the end.
+function playedOn(draft: Draft, at: number, runtime?: number | null) {
+  return (
+    at - draft.stoppedAt! <= PAUSE_GAP_MS &&
+    !finished(draft, runtime) &&
+    fits(draft, at, runtime)
+  )
+}
+
+// A known stretch of playing reached the end.
+const finished = (draft: Draft, runtime?: number | null) =>
+  !!runtime && draft.playedMs >= runtime * 60000 * FINISHED_SHARE
+
+// Whether a watch could run from its start to `end`: its runtime and a
+// pause's worth more, or a pause's worth when the runtime is unknown.
+const fits = (draft: Draft, end: number, runtime?: number | null) =>
+  draft.startedAt === null ||
+  end - draft.startedAt <= (runtime ?? 0) * 60000 + PAUSE_GAP_MS
+
 // Plays of the same thing by the same person, one soon after another stopped,
-// are one watch paused in between. Across devices and item IDs too: what
-// matters is the title, as Emby can log a paused film's stops under another
-// device name or item from its start. A play that ran to the end is never
-// continued; playing it again is a rewatch.
+// are one watch paused in between, across devices and item IDs too: what
+// matters is the title. A play that ran to the end is never continued;
+// playing it again is a rewatch.
 function joinPauses(drafts: Placed[], playing: Set<string>): Placed[] {
   const begins = (draft: Draft) => draft.startedAt ?? draft.stoppedAt!
   const ordered = [...drafts].sort(
@@ -445,6 +481,22 @@ function joinPauses(drafts: Placed[], playing: Set<string>): Placed[] {
   return joined
 }
 
+// When each person last started each item.
+class Starts {
+  private byPerson = new Map<string, Map<string, number>>()
+  mark(person: string, itemId: string, at: number) {
+    const items = this.byPerson.get(person) ?? new Map<string, number>()
+    items.set(itemId, at)
+    this.byPerson.set(person, items)
+  }
+  // Whether the person started another item after `since`.
+  otherSince(person: string, itemId: string, since: number) {
+    for (const [other, at] of this.byPerson.get(person) ?? [])
+      if (other !== itemId && at > since) return true
+    return false
+  }
+}
+
 // Who played what: the episode, or the film by name, whichever item it was.
 function titleKey({ userId, name, info }: Placed) {
   const who = userId ?? `name:${nameFromSentence(name)}`
@@ -457,8 +509,7 @@ function titleKey({ userId, name, info }: Placed) {
 
 function continues(before: Placed, next: Placed, playing: Set<string>) {
   const runtime = before.info.runtimeMinutes
-  if (runtime && before.playedMs >= runtime * 60000 * FINISHED_SHARE)
-    return false
+  if (finished(before, runtime)) return false
   // A play with no stop recorded joins only while Emby is playing it;
   // otherwise how long it ran is unknown.
   const isPlaying = (draft: Draft) =>
@@ -471,14 +522,14 @@ function continues(before: Placed, next: Placed, playing: Set<string>) {
     // while Emby is still playing the start, when the stop is a stray.
     if (before.startedAt === null || next.startedAt !== null) return false
     if (isPlaying(before)) return false
-    const longest = (runtime ?? 0) * 60000 + PAUSE_GAP_MS
-    return next.stoppedAt! - before.startedAt <= longest
+    return fits(before, next.stoppedAt!, runtime)
   }
   const resumedAt = next.startedAt ?? next.stoppedAt!
   return (
     resumedAt >= before.stoppedAt &&
     resumedAt - before.stoppedAt <= PAUSE_GAP_MS &&
-    (next.stoppedAt === null || next.stoppedAt > before.stoppedAt)
+    (next.stoppedAt === null || next.stoppedAt > before.stoppedAt) &&
+    fits(before, next.stoppedAt ?? resumedAt, runtime)
   )
 }
 

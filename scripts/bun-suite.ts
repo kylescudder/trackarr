@@ -21,7 +21,7 @@ const SUITES: Record<
   tests: {
     paths: ['tests'],
     files: {
-      'tests/activity.test.ts': 22,
+      'tests/activity.test.ts': 23,
       'tests/emby.test.ts': 13,
       'tests/env.test.ts': 4,
       'tests/format.test.ts': 4,

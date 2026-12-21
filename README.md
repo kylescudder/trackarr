@@ -147,10 +147,15 @@ the log (`/System/ActivityLog/Entries`) and:
 - pairs each start with its stop for the same person and title, folding a
   repeated start or stop, and a stop followed by a start within 10 minutes,
   into one watch;
+- treats a stop with no start since the last stop as more of the same watch.
+  Emby's Apple TV and iPhone apps log a stop at every pause and no start on
+  resume, so the watch runs on to that stop, if it comes within 2 hours of
+  the last one and the person hasn't started anything else since. A paused
+  app also logs stray stops later, so these are ignored after that;
 - joins the same film or episode played again by the same person within 2
-  hours of a stop into one watch with a pause in it, whatever device or item
-  Emby logged it under, unless the first play reached 90% of the runtime (then
-  it is a rewatch);
+  hours of a stop into one watch with a pause in it, on whatever device,
+  unless the first play reached 90% of the runtime (then it is a rewatch).
+  Either way, a watch never spans more than its runtime plus 2 hours;
 - hides plays under 2 minutes unless asked for;
 - marks a watch with no stop as playing now if Emby's sessions say so, and
   otherwise as "no stop recorded" (usually an Emby restart or a dropped
