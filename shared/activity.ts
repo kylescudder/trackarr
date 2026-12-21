@@ -295,7 +295,7 @@ export function buildWatches({
     const resumed =
       previous?.stoppedAt != null && at - previous.stoppedAt <= RESUME_GAP_MS
     if (entry.event === 'start') {
-      starts.mark(entry.userId ?? '', entry.itemId!, at)
+      starts.mark(personOf(entry), entry.itemId!, at)
       // A second start while already playing is the same watch.
       if (open.has(key)) continue
       if (previous && resumed) {
@@ -337,7 +337,7 @@ export function buildWatches({
       if (
         playedOn(previous, at, items.get(previous.itemId)?.runtimeMinutes) &&
         !starts.otherSince(
-          previous.userId ?? '',
+          personOf(previous),
           previous.itemId,
           previous.stoppedAt!
         )
@@ -497,9 +497,14 @@ class Starts {
   }
 }
 
+// A person by user ID, or by the name in the log sentence without one.
+const personOf = ({ userId, name }: { userId: string | null; name: string }) =>
+  userId ?? `name:${nameFromSentence(name)}`
+
 // Who played what: the episode, or the film by name, whichever item it was.
-function titleKey({ userId, name, info }: Placed) {
-  const who = userId ?? `name:${nameFromSentence(name)}`
+function titleKey(draft: Placed) {
+  const { info } = draft
+  const who = personOf(draft)
   const what =
     info.kind === 'episode' && info.season !== null && info.episode !== null
       ? [info.series, info.season, info.episode]

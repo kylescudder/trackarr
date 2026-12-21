@@ -396,6 +396,35 @@ test('stops long after a watch never become a watch of their own', () => {
   ])
 })
 
+test('people without a user ID are kept apart by name', () => {
+  // Emby omitted the user: one person starting something never cuts short
+  // another's watch.
+  const by = (
+    who: string,
+    event: LogEntry['event'],
+    time: string,
+    itemId: string
+  ) =>
+    play(
+      event,
+      time,
+      itemId,
+      null,
+      `${who} ${event === 'start' ? 'is playing' : 'has finished playing'} something on Apple TV`
+    )
+  const { watches } = build([
+    by('kyle', 'start', '18:00', 'film'),
+    by('kyle', 'stop', '18:10', 'film'),
+    by('sam', 'start', '18:20', 'ep'),
+    by('sam', 'stop', '19:00', 'ep'),
+    by('kyle', 'stop', '19:30', 'film')
+  ])
+  expect(watches.map((w) => [w.userName, w.minutes])).toEqual([
+    ['sam', 40],
+    ['kyle', 90]
+  ])
+})
+
 test('a stop whose start is older than the log still lists the watch', () => {
   const { watches } = build([play('stop', '09:00', 'film')])
   expect(watches[0]).toMatchObject({
