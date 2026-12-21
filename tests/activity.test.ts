@@ -227,14 +227,14 @@ test('pausing for a while and coming back is still one watch', () => {
     play('stop', '19:50', 'film'),
     play('start', '20:20', 'film'),
     play('stop', '20:40', 'film'),
-    play('start', '21:30', 'film'),
-    play('stop', '22:00', 'film')
+    play('start', '21:20', 'film'),
+    play('stop', '21:50', 'film')
   ])
   expect(watches).toHaveLength(1)
   expect(watches[0]).toMatchObject({
     startedAt: iso('17:50'),
-    stoppedAt: iso('22:00'),
-    minutes: 250,
+    stoppedAt: iso('21:50'),
+    minutes: 240,
     state: 'stopped'
   })
   // Back and still playing: the watch is playing.
@@ -346,16 +346,83 @@ test('an unstopped play is playing only if Emby is playing it now', () => {
   expect(build(entries, new Set(['u2:ep'])).watches[0].state).toBe('open')
 })
 
-test('stops repeated long after a watch never become a watch of their own', () => {
-  // As Emby logged an episode on an iPhone: one start, then three stops.
+test('stops logged at each pause, with no start on resume, extend the watch', () => {
+  const iso = (time: string) => new Date(at(time)).toISOString()
+  // As Emby logged a film on an Apple TV: one start, then a stop at each
+  // pause until the end, 2 h 46 min later.
   const { watches } = build([
-    play('start', '09:32', 'ep'),
-    play('stop', '09:42', 'ep'),
-    play('stop', '09:56', 'ep'),
-    play('stop', '10:02', 'ep')
+    play('start', '18:58', 'film'),
+    play('stop', '18:59', 'film'),
+    play('stop', '19:14', 'film'),
+    play('stop', '20:24', 'film'),
+    play('stop', '20:54', 'film'),
+    play('stop', '21:04', 'film')
   ])
   expect(watches).toHaveLength(1)
-  expect(watches[0]).toMatchObject({ minutes: 10, state: 'stopped' })
+  expect(watches[0]).toMatchObject({
+    startedAt: iso('18:58'),
+    stoppedAt: iso('21:04'),
+    minutes: 126,
+    state: 'stopped'
+  })
+})
+
+test('stops long after a watch never become a watch of their own', () => {
+  // The next morning, or after it could have played through, nothing was
+  // playing: the app closed.
+  const { watches } = buildWatches({
+    entries: [
+      play('start', '09:00', 'ep'),
+      play('stop', '09:20', 'ep'),
+      play('stop', '11:30', 'ep'),
+      play('start', '12:00', 'film'),
+      play('stop', '14:06', 'film'),
+      play('stop', '14:30', 'film'),
+      play('start', '15:00', 'ep', 'u2'),
+      play('stop', '15:10', 'ep', 'u2'),
+      play('stop', '16:00', 'ep', 'u2'),
+      play('stop', '17:50', 'ep', 'u2'),
+      play('stop', '19:00', 'ep', 'u2')
+    ].reverse(),
+    items,
+    users,
+    from: 0
+  })
+  expect(watches.map((w) => [w.itemId, w.userId, w.minutes])).toEqual([
+    // Slow Horses runs 58 minutes: 2 h 58 min is as long as it can go.
+    ['ep', 'u2', 170],
+    ['film', 'u1', 126],
+    ['ep', 'u1', 20]
+  ])
+})
+
+test('people without a user ID are kept apart by name', () => {
+  // Emby omitted the user: one person starting something never cuts short
+  // another's watch.
+  const by = (
+    who: string,
+    event: LogEntry['event'],
+    time: string,
+    itemId: string
+  ) =>
+    play(
+      event,
+      time,
+      itemId,
+      null,
+      `${who} ${event === 'start' ? 'is playing' : 'has finished playing'} something on Apple TV`
+    )
+  const { watches } = build([
+    by('kyle', 'start', '18:00', 'film'),
+    by('kyle', 'stop', '18:10', 'film'),
+    by('sam', 'start', '18:20', 'ep'),
+    by('sam', 'stop', '19:00', 'ep'),
+    by('kyle', 'stop', '19:30', 'film')
+  ])
+  expect(watches.map((w) => [w.userName, w.minutes])).toEqual([
+    ['sam', 40],
+    ['kyle', 90]
+  ])
 })
 
 test('a stop whose start is older than the log still lists the watch', () => {
